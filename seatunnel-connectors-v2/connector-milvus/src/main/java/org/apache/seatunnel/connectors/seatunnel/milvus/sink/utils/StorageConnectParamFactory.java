@@ -63,7 +63,7 @@ public class StorageConnectParamFactory {
 
     // the storage account name is not a secret and travels in access_key; when it is
     // absent, minio_url is expected to carry the full account url instead
-    private static String azureAccountUrl(StageBucket stageBucket) {
+    static String azureAccountUrl(StageBucket stageBucket) {
         if (stageBucket.getAccessKey() != null && !stageBucket.getAccessKey().isEmpty()) {
             return "https://" + stageBucket.getAccessKey() + ".blob.core.windows.net";
         }
