@@ -62,7 +62,10 @@ public class MilvusImport {
         if(stageBucket.getCloudId().equals("gcp")){
             return "https://storage.cloud.google.com/" + stageBucket.getBucketName() + "/" + path;
         }else if(stageBucket.getCloudId().equals("az") || stageBucket.getCloudId().equals("azure")) {
-            https://myaccount.blob.core.windows.net/bucket-name/parquet-folder/data.parquet
+            if (Boolean.TRUE.equals(stageBucket.getUseWorkloadIdentity())) {
+                return StringUtils.removeEnd(StorageConnectParamFactory.azureAccountUrl(stageBucket), "/")
+                        + "/" + stageBucket.getBucketName() + "/" + path;
+            }
             return "https://" + stageBucket.getAccessKey() + ".blob.core.windows.net/" + stageBucket.getBucketName() + "/" + path;
         }
         return "https://" + stageBucket.getBucketName() +  "." + stageBucket.getMinioUrl()+ "/" + path;
@@ -150,8 +153,10 @@ public class MilvusImport {
             return;
         }
         if ("az".equals(stageBucket.getCloudId()) || "azure".equals(stageBucket.getCloudId())) {
-            throw new MilvusConnectorException(MilvusConnectionErrorCode.INIT_WRITER_ERROR,
-                    "workload identity import is not supported for azure yet");
+            WorkloadIdentityCredentials.AzureSasCredentials credentials =
+                    WorkloadIdentityCredentials.fetchAzureSasCredentials(stageBucket);
+            builder.accessKey(credentials.getAccountName()).token(credentials.getSasToken());
+            return;
         }
         // AWS session credentials only authenticate as a full ak/sk/sessionToken triple;
         // the session duration is fixed at mint time, so it is taken from the stage

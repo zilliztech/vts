@@ -1,14 +1,23 @@
 package org.apache.seatunnel.connectors.seatunnel.milvus.sink.utils;
 
+import com.azure.identity.DefaultAzureCredentialBuilder;
+import com.azure.storage.blob.BlobServiceClient;
+import com.azure.storage.blob.BlobServiceClientBuilder;
+import com.azure.storage.blob.models.UserDelegationKey;
+import com.azure.storage.blob.sas.BlobContainerSasPermission;
+import com.azure.storage.blob.sas.BlobServiceSasSignatureValues;
+import com.azure.storage.common.sas.SasProtocol;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import io.minio.credentials.Jwt;
 import io.minio.credentials.Provider;
 import io.minio.credentials.WebIdentityProvider;
+import lombok.ToString;
 import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.seatunnel.connectors.seatunnel.milvus.exception.MilvusConnectionErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.milvus.exception.MilvusConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.milvus.external.dto.StageBucket;
 import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
@@ -25,6 +34,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 
 /**
  * Bridges the workload identity of the cluster the writer runs in into object-storage
@@ -44,8 +55,8 @@ import java.nio.file.Paths;
  *   <li>GCP: {@link #fetchGcpAccessToken()} fetches an OAuth2 access token from the GKE
  *       metadata server for the import path; the write path uses the bulk writer's
  *       self-refreshing GCP provider instead.</li>
- *   <li>Azure: handled by the sink through DefaultAzureCredential, which discovers the AKS
- *       workload identity / managed identity by itself.</li>
+ *   <li>Azure: the writer uses DefaultAzureCredential; the import path mints a read/list
+ *       user delegation SAS for the target container using the same pod identity.</li>
  * </ul>
  */
 @Slf4j
@@ -65,6 +76,13 @@ public class WorkloadIdentityCredentials {
         String secretKey;
         String sessionToken;
         String expiration;
+    }
+
+    @Value
+    public static class AzureSasCredentials {
+        String accountName;
+        @ToString.Exclude
+        String sasToken;
     }
 
     @Value
@@ -179,6 +197,31 @@ public class WorkloadIdentityCredentials {
                     MilvusConnectionErrorCode.INIT_WRITER_ERROR,
                     "failed to fetch an access token from the GKE metadata server; "
                             + "the writer pod may not be bound to a workload identity: " + e.getMessage(), e);
+        }
+    }
+
+    public static AzureSasCredentials fetchAzureSasCredentials(StageBucket stageBucket) {
+        String accountUrl = StorageConnectParamFactory.azureAccountUrl(stageBucket);
+        try {
+            BlobServiceClient client = new BlobServiceClientBuilder()
+                    .endpoint(accountUrl)
+                    .credential(new DefaultAzureCredentialBuilder().build())
+                    .buildClient();
+            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+            // Backdate the start for clock skew; mint at import time, not writer startup.
+            OffsetDateTime start = now.minusMinutes(5);
+            OffsetDateTime expiry = now.plusHours(1);
+            UserDelegationKey key = client.getUserDelegationKey(start, expiry);
+            BlobServiceSasSignatureValues signature = new BlobServiceSasSignatureValues(expiry,
+                    new BlobContainerSasPermission().setReadPermission(true).setListPermission(true))
+                    .setStartTime(start)
+                    .setProtocol(SasProtocol.HTTPS_ONLY);
+            String sasToken = client.getBlobContainerClient(stageBucket.getBucketName())
+                    .generateUserDelegationSas(signature, key);
+            return new AzureSasCredentials(client.getAccountName(), sasToken);
+        } catch (Exception e) {
+            throw new MilvusConnectorException(MilvusConnectionErrorCode.INIT_WRITER_ERROR,
+                    "failed to obtain Azure user delegation SAS for bulk import", e);
         }
     }
 

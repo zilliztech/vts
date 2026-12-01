@@ -18,7 +18,8 @@ public class InnerImportRequest {
     @ToString.Exclude
     private String secretKey;
     // workload identity token, request-scoped credential minted at import time: a gcp
-    // bearer token on its own, or the session token of the ak/sk/tokens triple on aws
+    // bearer token on its own, the session token of the ak/sk/token triple on aws,
+    // or a container-scoped user delegation SAS on azure
     @ToString.Exclude
     private String token;
     private String clusterId;
