@@ -29,9 +29,9 @@
     <artifactId>connector-milvus</artifactId>
     <name>SeaTunnel : Connectors V2 : Milvus</name>
     <properties>
-        <!-- 3.0.9 is the first upstream release carrying the refreshable
-             workload-identity credentials (milvus-io/milvus-sdk-java#2058) -->
-        <milvus.sdk.version>3.0.9</milvus.sdk.version>
+        <!-- Includes nested Array sub-fields and element-level nullability support
+             (milvus-io/milvus-sdk-java#2188), plus refreshable workload identity. -->
+        <milvus.sdk.version>3.0.14</milvus.sdk.version>
     </properties>
     <dependencyManagement>
         <dependencies>
@@ -78,7 +78,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.3.0</version>
+                <version>3.6.0</version>
                 <executions>
                     <execution>
                         <goals>

@@ -46,10 +46,30 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.testcontainers.containers.Container;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.milvus.MilvusContainer;
 
+import milvus.com.google.gson.GsonBuilder;
+import milvus.com.google.gson.JsonParser;
+import io.milvus.grpc.CollectionSchema;
+import io.milvus.grpc.KeyValuePair;
+import io.milvus.grpc.StructArrayFieldSchema;
+import io.milvus.grpc.TypeSchema;
+import io.milvus.v2.client.ConnectConfig;
+import io.milvus.v2.client.MilvusClientV2;
+import io.milvus.v2.common.IndexParam;
+import io.milvus.v2.exception.DataNotMatchException;
+import io.milvus.v2.service.collection.request.CreateCollectionReq;
+import io.milvus.v2.service.collection.request.DescribeCollectionReq;
+import io.milvus.v2.service.collection.request.DropCollectionReq;
+import io.milvus.v2.service.collection.request.HasCollectionReq;
+import io.milvus.v2.service.collection.request.LoadCollectionReq;
+import io.milvus.v2.service.vector.request.InsertReq;
+import io.milvus.v2.service.index.request.ListIndexesReq;
+import io.milvus.v2.service.vector.request.QueryReq;
+import io.milvus.v2.utils.SchemaUtils;
 import io.milvus.client.MilvusServiceClient;
 import io.milvus.common.clientenum.ConsistencyLevelEnum;
 import io.milvus.grpc.DataType;
@@ -100,7 +120,7 @@ public class MilvusIT extends TestSuiteBase implements TestResource {
 
     private static final String HOST = "milvus-e2e";
     // Using Milvus 2.6+ for GEOMETRY and Timestamptz support
-    private static final String MILVUS_IMAGE = "milvusdb/milvus:v2.6-latest";
+    private static final String MILVUS_IMAGE = System.getProperty("milvus.e2e.image", "milvusdb/milvus:v2.6-latest");
     private static final String TOKEN = "root:Milvus";
     private MilvusContainer container;
     private MilvusServiceClient milvusClient;
@@ -422,6 +442,81 @@ public class MilvusIT extends TestSuiteBase implements TestResource {
         this.container.close();
         if (catalog != null) {
             catalog.close();
+        }
+    }
+
+    @TestTemplate
+    @EnabledIfSystemProperty(named = "milvus.nested-array.e2e", matches = "true")
+    public void testNestedArrayStructMigration(TestContainer engine) throws Exception {
+        String source = "nested_array_struct_source";
+        String target = "nested_array_struct_target";
+        MilvusClientV2 client = new MilvusClientV2(ConnectConfig.builder()
+                .uri(container.getEndpoint()).token(TOKEN).build());
+        try {
+            TypeSchema leaf = TypeSchema.newBuilder().setLeafType(DataType.Float).setNullable(true).build();
+            TypeSchema inner = TypeSchema.newBuilder().setArrayElement(leaf).setNullable(true)
+                    .addTypeParams(KeyValuePair.newBuilder().setKey("max_capacity").setValue("4")).build();
+            TypeSchema root = TypeSchema.newBuilder().setArrayElement(inner).setNullable(true)
+                    .addTypeParams(KeyValuePair.newBuilder().setKey("max_capacity").setValue("16")).build();
+            CollectionSchema wire = CollectionSchema.newBuilder().setName(source)
+                    .addFields(FieldSchema.newBuilder().setName("id").setDataType(DataType.Int64).setIsPrimaryKey(true))
+                    .addFields(FieldSchema.newBuilder().setName("vector").setDataType(DataType.FloatVector)
+                            .addTypeParams(KeyValuePair.newBuilder().setKey("dim").setValue("2")))
+                    .addStructArrayFields(StructArrayFieldSchema.newBuilder().setName("objects").setNullable(true)
+                            .addTypeParams(KeyValuePair.newBuilder().setKey("max_capacity").setValue("16"))
+                            .addFields(FieldSchema.newBuilder().setName("bounding_box").setDataType(DataType.Array)
+                                    .setElementType(DataType.Array).setNullable(true).setElementNullable(true)
+                                    .setTypeSchema(root)
+                                    .addTypeParams(KeyValuePair.newBuilder().setKey("max_capacity").setValue("16")))
+                            .addFields(FieldSchema.newBuilder().setName("embedding").setDataType(DataType.ArrayOfVector)
+                                    .setElementType(DataType.FloatVector).setNullable(true).setElementNullable(true)
+                                    .addTypeParams(KeyValuePair.newBuilder().setKey("dim").setValue("4"))
+                                    .addTypeParams(KeyValuePair.newBuilder().setKey("max_capacity").setValue("16"))))
+                    .build();
+            client.createCollection(CreateCollectionReq.builder().collectionName(source)
+                    .collectionSchema(SchemaUtils.convertFromGrpcCollectionSchema(wire))
+                    .indexParams(Arrays.asList(IndexParam.builder().fieldName("vector")
+                            .indexType(IndexParam.IndexType.AUTOINDEX).metricType(IndexParam.MetricType.COSINE).build(),
+                            IndexParam.builder().fieldName("objects[embedding]").indexName("idx_struct_embedding")
+                                    .indexType(IndexParam.IndexType.HNSW).metricType(IndexParam.MetricType.IP).build()))
+                    .build());
+            String row = "{\"id\":1,\"vector\":[1,2],\"objects\":["
+                    + "{\"embedding\":[1,0,0,0],\"bounding_box\":[1.5,null,3.5]},"
+                    + "{\"embedding\":null,\"bounding_box\":[]},"
+                    + "{\"embedding\":[0,1,0,0],\"bounding_box\":null}]}";
+            client.insert(InsertReq.builder().collectionName(source)
+                    .data(Collections.singletonList(JsonParser.parseString(row).getAsJsonObject())).build());
+            String nullElementRow = "{\"id\":2,\"vector\":[1,2],\"objects\":[null]}";
+            DataNotMatchException rejected = Assertions.assertThrows(DataNotMatchException.class,
+                    () -> client.insert(InsertReq.builder().collectionName(source)
+                            .data(Collections.singletonList(JsonParser.parseString(nullElementRow).getAsJsonObject())).build()));
+            Assertions.assertTrue(rejected.getMessage().contains("not a JSON dict"));
+            Container.ExecResult result = engine.executeJob("/milvus-nested-array-struct.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
+            CreateCollectionReq.StructFieldSchema expected = client.describeCollection(DescribeCollectionReq.builder()
+                    .collectionName(source).build()).getCollectionSchema().getStructFields().get(0);
+            CreateCollectionReq.StructFieldSchema actual = client.describeCollection(DescribeCollectionReq.builder()
+                    .collectionName(target).build()).getCollectionSchema().getStructFields().get(0);
+            Assertions.assertEquals(SchemaUtils.convertToGrpcStructFieldSchema(expected),
+                    SchemaUtils.convertToGrpcStructFieldSchema(actual));
+            Assertions.assertTrue(client.listIndexes(ListIndexesReq.builder()
+                    .collectionName(target).build()).contains("idx_struct_embedding"));
+            client.loadCollection(LoadCollectionReq.builder().collectionName(target).build());
+            Awaitility.await().atMost(60, TimeUnit.SECONDS).untilAsserted(() -> {
+                List<Map<String, Object>> rows = client.query(QueryReq.builder().collectionName(target)
+                        .filter("id == 1").outputFields(Collections.singletonList("objects")).build())
+                        .getQueryResults().stream().map(value -> value.getEntity()).collect(Collectors.toList());
+                Assertions.assertEquals(1, rows.size());
+                Assertions.assertEquals(JsonParser.parseString(row).getAsJsonObject().get("objects"),
+                        new GsonBuilder().serializeNulls().create().toJsonTree(rows.get(0).get("objects")));
+            });
+        } finally {
+            for (String collection : Arrays.asList(source, target)) {
+                if (client.hasCollection(HasCollectionReq.builder().collectionName(collection).build())) {
+                    client.dropCollection(DropCollectionReq.builder().collectionName(collection).build());
+                }
+            }
+            client.close();
         }
     }
 

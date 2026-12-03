@@ -86,6 +86,14 @@ Milvus sink连接器将数据写入Milvus或Zilliz Cloud，它具有以下功能
 
 \* `field_name` 和 `source_field_name` 至少需提供一个。
 
+### Struct 内的 Array 字段
+
+Milvus 到 Milvus 迁移支持 Array of Structs 中的 Array 子字段，保留内层容量、标量元素类型、元素可空性，以及 null Struct 元素的位置。Connector 使用 Milvus Java SDK 3.0.14 重建递归协议 schema。通过 `struct_fields` 选择这些父字段；普通 `field_schema` 条目描述常规字段。源端和目标端服务需支持配置中使用的 Struct 和 Array 特性。
+
+Connector 保留 null Struct 元素，不会删除它们。SDK 3.0.14 会拒绝 `objects: [null]` 这样的裸 null 元素，即使父字段可空；父字段可空不代表允许 null Struct 元素。可空父字段、Array 子字段和叶子值可以正常迁移。SDK 或目标 schema 不接受 null 时，迁移应失败，不会静默丢弃该值。
+
+迁移 E2E 用例需显式启用：Docker daemon 运行后，使用 `-Dmilvus.nested-array.e2e=true -Dmilvus.e2e.image=<支持该功能的服务端镜像>` 运行 `MilvusIT`。已有用例继续使用默认镜像。
+
 ### `timezone` 属性使用说明
 
 `timezone` 仅在 **源端值本身不携带时区信息** 时需要配置。如果源端值已经带有时区，不要配置——现有的转换逻辑会正确处理。

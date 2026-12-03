@@ -10,6 +10,7 @@ import io.milvus.v2.common.DataType;
 import io.milvus.v2.common.IndexParam;
 import io.milvus.v2.service.collection.request.CreateCollectionReq;
 import io.milvus.v2.service.index.request.CreateIndexReq;
+import io.milvus.v2.utils.SchemaUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -140,10 +142,15 @@ public class CatalogUtils {
     }
 
     Set<String> collectTargetFieldNames(CatalogTable catalogTable) {
-        if (!fieldSchemaMap.isEmpty()) {
-            return new HashSet<>(fieldSchemaMap.keySet());
+        Set<String> targetFields = fieldSchemaMap.isEmpty()
+                ? collectSourceFieldNames(catalogTable) : new HashSet<>(fieldSchemaMap.keySet());
+        for (CreateCollectionReq.StructFieldSchema struct : getStructFieldsFromColumnsAndConfig(catalogTable, new Gson())) {
+            targetFields.add(struct.getName());
+            for (CreateCollectionReq.FieldSchema field : struct.getFields()) {
+                targetFields.add(struct.getName() + "[" + field.getName() + "]");
+            }
         }
-        return collectSourceFieldNames(catalogTable);
+        return targetFields;
     }
 
     IndexParam buildIndexParam(Map<String, String> indexInfo, Set<String> targetFieldNames,
@@ -154,7 +161,9 @@ public class CatalogUtils {
                     "Index has null fieldName: " + indexInfo);
         }
         if (!targetFieldNames.isEmpty() && !targetFieldNames.contains(fieldName)) {
-            if (sourceFieldNames.contains(fieldName)) {
+            Matcher structPath = SchemaUtils.STRUCT_SUB_FIELD_PATH.matcher(fieldName);
+            boolean sourceStructField = structPath.matches() && sourceFieldNames.contains(structPath.group(1));
+            if (sourceFieldNames.contains(fieldName) || sourceStructField) {
                 // Field exists in source explicit schema but not synced to target — skip
                 log.info("Skipping index '{}' on field '{}': source schema field not synced to target",
                         indexInfo.get(MilvusConstants.INDEX_NAME), fieldName);
@@ -687,6 +696,7 @@ public class CatalogUtils {
                         CreateCollectionReq.StructFieldSchema structFieldSchema = CreateCollectionReq.StructFieldSchema
                                 .builder()
                                 .name(column.getName())
+                                .nullable(column.isNullable())
                                 .description(column.getComment() != null ? column.getComment() : "")
                                 .fields(nestedFields)
                                 .build();

@@ -17,10 +17,16 @@
 
 package org.apache.seatunnel.connectors.seatunnel.milvus.sink.utils;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import io.milvus.response.QueryResultsWrapper;
+import org.apache.seatunnel.connectors.seatunnel.milvus.source.utils.MilvusSourceConverter;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import io.milvus.v2.common.DataType;
+import io.milvus.v2.exception.DataNotMatchException;
+import io.milvus.v2.service.vector.request.InsertReq;
+import io.milvus.v2.utils.DataUtils;
 import io.milvus.v2.service.collection.request.CreateCollectionReq;
 import io.milvus.v2.service.collection.request.CreateCollectionReq.FieldSchema;
 import io.milvus.v2.service.collection.response.DescribeCollectionResp;
@@ -60,6 +66,45 @@ public class MilvusSinkConverterTest {
     private final MilvusSinkConverter converter = new MilvusSinkConverter();
 
     @Test
+    void preservesNestedArraysAndNullStructPositionsThroughSourceAndSink() {
+        CreateCollectionReq.StructFieldSchema schema = CreateCollectionReq.StructFieldSchema.builder()
+                .name("objects").maxCapacity(16).nullable(true)
+                .fields(Collections.singletonList(FieldSchema.builder().name("bounding_box")
+                        .dataType(DataType.Array).elementType(DataType.Float).maxCapacity(4)
+                        .isNullable(true).elementNullable(true).build())).build();
+        PhysicalColumn column = MilvusSourceConverter.convertStructFieldToColumn(schema);
+        TableSchema table = TableSchema.builder().column(column).build();
+        QueryResultsWrapper.RowRecord record = new QueryResultsWrapper.RowRecord();
+        Map<String, Object> first = new HashMap<>();
+        first.put("bounding_box", Arrays.asList(1.5f, null, 3.5f));
+        Map<String, Object> last = new HashMap<>();
+        last.put("bounding_box", Collections.emptyList());
+        record.put("objects", Arrays.asList(first, null, last));
+        SeaTunnelRow row = new MilvusSourceConverter(table)
+                .convertToSeaTunnelRow(record, table, "source", "_default");
+        FieldSchema target = FieldSchema.builder().name("objects").dataType(DataType.Array)
+                .elementType(DataType.Struct).build();
+        Object converted = converter.convertByMilvusType(target, row.getField(0));
+        Assertions.assertEquals(new Gson().toJsonTree(Arrays.asList(first, null, last)),
+                new Gson().toJsonTree(converted));
+        // SDK 3.0.14 accepts nullable parent fields and sub-fields, but rejects bare
+        // null Struct elements. Preserve the input so this fails instead of losing data.
+        DescribeCollectionResp description = DescribeCollectionResp.builder()
+                .collectionName("target")
+                .collectionSchema(CreateCollectionReq.CollectionSchema.builder()
+                        .fieldSchemaList(Collections.singletonList(FieldSchema.builder().name("id")
+                                .dataType(DataType.Int64).isPrimaryKey(true).build()))
+                        .structFields(Collections.singletonList(schema)).build()).build();
+        JsonObject data = new JsonObject();
+        data.addProperty("id", 1L);
+        data.add("objects", new Gson().toJsonTree(converted));
+        Assertions.assertThrows(DataNotMatchException.class,
+                () -> new DataUtils.InsertBuilderWrapper().convertGrpcInsertRequest(
+                        InsertReq.builder().collectionName("target").data(Collections.singletonList(data)).build(),
+                        description));
+    }
+
+    @Test
     void specialVectorsPreserveBackingBytesRegardlessOfBufferPosition() {
         DataType[] targets = {DataType.BinaryVector, DataType.Int8Vector,
                 DataType.Float16Vector, DataType.BFloat16Vector};
@@ -76,7 +121,7 @@ public class MilvusSinkConverterTest {
                 buffer.put(bytes).position(position);
                 for (int retry = 0; retry < 2; retry++) {
                     Object actual = converter.convertByMilvusType(field, buffer);
-                    Assertions.assertEquals(new com.google.gson.Gson().toJsonTree(bytes), actual);
+                    Assertions.assertEquals(new Gson().toJsonTree(bytes), actual);
                     Assertions.assertEquals(actual, converter.convertBySeaTunnelType(sources[t], false, buffer));
                     Assertions.assertEquals(position, buffer.position());
                     Assertions.assertEquals(bytes.length, buffer.limit());

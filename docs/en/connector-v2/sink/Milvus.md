@@ -86,6 +86,14 @@ Each field object supports:
 
 \* At least one of `field_name` or `source_field_name` is required.
 
+### Array fields inside Structs
+
+Milvus-to-Milvus migration preserves Array sub-fields inside an Array of Structs, including inner capacities, scalar element types, element nullability, and null Struct positions. The connector uses Milvus Java SDK 3.0.14 to reconstruct the recursive wire schema. Select these parent fields through `struct_fields`; ordinary `field_schema` entries describe regular fields. The source and target servers must support the configured Struct and Array features.
+
+The connector preserves null Struct entries rather than deleting them. SDK 3.0.14 rejects bare null elements such as `objects: [null]`, even when the parent field is nullable; parent-field nullability does not permit null Struct elements. Nullable parent fields and nullable Array sub-fields/leaves are supported. If the SDK or target schema rejects a null value, the migration fails without silently dropping it.
+
+The migration E2E case is opt-in: run `MilvusIT` with `-Dmilvus.nested-array.e2e=true -Dmilvus.e2e.image=<compatible-server-image>` and a running Docker daemon. The default E2E image is retained for existing cases.
+
 ### When to use the `timezone` property
 
 The `timezone` property is only needed when the **source value does not carry timezone information**. If the source value already has a timezone, do not configure it — the existing conversion handles it correctly.

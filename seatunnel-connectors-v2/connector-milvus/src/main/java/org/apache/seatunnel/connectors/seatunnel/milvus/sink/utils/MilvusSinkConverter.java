@@ -603,12 +603,10 @@ public class MilvusSinkConverter {
                         String[] structArray = (String[]) value;
                         List<JsonObject> jsonObjects = new ArrayList<>();
                         for (String structJsonStr : structArray) {
-                            if (structJsonStr != null && !"null".equalsIgnoreCase(structJsonStr.trim())) {
-                                JsonElement el = JsonParser.parseString(structJsonStr);
-                                if (el.isJsonObject()) {
-                                    jsonObjects.add(el.getAsJsonObject());
-                                }
-                            }
+                            JsonElement element = structJsonStr == null
+                                    ? JsonNull.INSTANCE
+                                    : JsonParser.parseString(structJsonStr);
+                            jsonObjects.add(element.isJsonNull() ? null : element.getAsJsonObject());
                         }
                         return jsonObjects;
                     default:
