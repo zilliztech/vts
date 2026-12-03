@@ -29,9 +29,9 @@
     <artifactId>connector-milvus</artifactId>
     <name>SeaTunnel : Connectors V2 : Milvus</name>
     <properties>
-        <!-- Includes nested Array sub-fields and element-level nullability support
-             (milvus-io/milvus-sdk-java#2188), plus refreshable workload identity. -->
-        <milvus.sdk.version>3.0.14</milvus.sdk.version>
+        <!-- Temporary internal Nexus snapshot from SDK 3.0 commit 3df4c4a4.
+             Includes the empty Struct array Parquet fix (milvus-io/milvus-sdk-java#2231). -->
+        <milvus.sdk.version>3.0.15-SNAPSHOT</milvus.sdk.version>
     </properties>
     <dependencyManagement>
         <dependencies>
