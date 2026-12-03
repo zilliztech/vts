@@ -687,6 +687,7 @@ public class CatalogUtils {
                         CreateCollectionReq.StructFieldSchema structFieldSchema = CreateCollectionReq.StructFieldSchema
                                 .builder()
                                 .name(column.getName())
+                                .nullable(column.isNullable())
                                 .description(column.getComment() != null ? column.getComment() : "")
                                 .fields(nestedFields)
                                 .build();

@@ -454,6 +454,7 @@ public class MilvusSourceConverter {
         PhysicalColumn.PhysicalColumnBuilder builder = PhysicalColumn.builder();
         builder.name(structFieldSchema.getName());
         builder.sourceType("Array[Struct]");
+        builder.nullable(Boolean.TRUE.equals(structFieldSchema.getNullable()));
         builder.comment(structFieldSchema.getDescription());
 
         // Map to Array[String] with JSON flag for SeaTunnel
@@ -462,6 +463,7 @@ public class MilvusSourceConverter {
         Map<String, Object> optionsMap = new HashMap<>();
         optionsMap.put(CommonOptions.JSON.getName(), true);
         optionsMap.put(MilvusConstants.ELEMENT_TYPE, DataType.Struct.getCode());
+        optionsMap.put(MilvusConstants.IS_NULLABLE, structFieldSchema.getNullable());
         optionsMap.put(MilvusConstants.MAX_CAPACITY, structFieldSchema.getMaxCapacity());
 
         // Serialize the nested fields for sink reconstruction

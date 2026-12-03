@@ -24,6 +24,7 @@ import com.google.gson.reflect.TypeToken;
 import io.milvus.v2.client.MilvusClientV2;
 import io.milvus.v2.common.DataType;
 import io.milvus.v2.common.IndexParam;
+import io.milvus.v2.utils.SchemaUtils;
 import io.milvus.v2.service.collection.request.CreateCollectionReq;
 import io.milvus.v2.service.index.request.CreateIndexReq;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
@@ -73,6 +74,41 @@ public class CatalogUtilsTest {
         catalogUtils = new CatalogUtils(null, config);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void preservesNestedArrayStructSchemaThroughSourceMetadata(boolean nullable) {
+        CreateCollectionReq.StructFieldSchema original = CreateCollectionReq.StructFieldSchema.builder()
+                .name("objects").maxCapacity(16).nullable(nullable)
+                .fields(Arrays.asList(
+                        CreateCollectionReq.FieldSchema.builder().name("bounding_box")
+                                .dataType(DataType.Array).elementType(DataType.Float)
+                                .maxCapacity(4).isNullable(true).elementNullable(true).build(),
+                        CreateCollectionReq.FieldSchema.builder().name("tags")
+                                .dataType(DataType.Array).elementType(DataType.VarChar)
+                                .maxCapacity(8).maxLength(64).isNullable(true).elementNullable(true).build()))
+                .build();
+        // Start from a server description, using the unmodified SDK's struct normalization.
+        CreateCollectionReq.StructFieldSchema described = SchemaUtils
+                .convertFromGrpcStructFieldSchema(SchemaUtils.convertToGrpcStructFieldSchema(original));
+        PhysicalColumn column = MilvusSourceConverter.convertStructFieldToColumn(described);
+        MilvusClientV2 client = Mockito.mock(MilvusClientV2.class);
+        Map<String, Object> config = new HashMap<>();
+        Map<String, Object> id = new HashMap<>();
+        id.put("field_name", "id");
+        id.put("data_type", DataType.Int64.getCode());
+        id.put("is_primary_key", true);
+        config.put("field_schema", Collections.singletonList(id));
+        config.put("struct_fields", Collections.singletonList("objects"));
+        new CatalogUtils(client, ReadonlyConfig.fromMap(config)).createTableInternal(
+                TablePath.of("default", "target"), buildCatalogTable(Collections.singletonList(column), new HashMap<>()));
+        ArgumentCaptor<CreateCollectionReq> captor = ArgumentCaptor.forClass(CreateCollectionReq.class);
+        Mockito.verify(client).createCollection(captor.capture());
+        CreateCollectionReq.StructFieldSchema actual = captor.getValue().getCollectionSchema().getStructFields().get(0);
+        Assertions.assertEquals(nullable, column.isNullable());
+        Assertions.assertEquals(SchemaUtils.convertToGrpcStructFieldSchema(original),
+                SchemaUtils.convertToGrpcStructFieldSchema(actual));
+    }
+
     @Test
     void createsStructArrayFromGenericVectorArray() {
         MilvusClientV2 client = Mockito.mock(MilvusClientV2.class);
@@ -94,7 +130,7 @@ public class CatalogUtilsTest {
         Assertions.assertEquals("vector", struct.getFields().get(0).getName());
         Assertions.assertEquals(2, struct.getFields().get(0).getDimension());
         Assertions.assertEquals(io.milvus.grpc.DataType.ArrayOfVector,
-                io.milvus.v2.utils.SchemaUtils.convertToGrpcStructFieldSchema(struct)
+                SchemaUtils.convertToGrpcStructFieldSchema(struct)
                         .getFields(0).getDataType());
         Assertions.assertTrue(table.getTableSchema().getColumns().get(0).getOptions() == null
                 || table.getTableSchema().getColumns().get(0).getOptions().isEmpty());
