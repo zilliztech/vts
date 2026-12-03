@@ -60,6 +60,7 @@ import io.milvus.grpc.TypeSchema;
 import io.milvus.v2.client.ConnectConfig;
 import io.milvus.v2.client.MilvusClientV2;
 import io.milvus.v2.common.IndexParam;
+import io.milvus.v2.exception.DataNotMatchException;
 import io.milvus.v2.service.collection.request.CreateCollectionReq;
 import io.milvus.v2.service.collection.request.DescribeCollectionReq;
 import io.milvus.v2.service.collection.request.DropCollectionReq;
@@ -473,9 +474,14 @@ public class MilvusIT extends TestSuiteBase implements TestResource {
                             .indexType(IndexParam.IndexType.AUTOINDEX).metricType(IndexParam.MetricType.COSINE).build()))
                     .build());
             String row = "{\"id\":1,\"vector\":[1,2],\"objects\":[{\"bounding_box\":[1.5,null,3.5]},"
-                    + "null,{\"bounding_box\":[]},{\"bounding_box\":null}]}";
+                    + "{\"bounding_box\":[]},{\"bounding_box\":null}]}";
             client.insert(InsertReq.builder().collectionName(source)
                     .data(Collections.singletonList(JsonParser.parseString(row).getAsJsonObject())).build());
+            String nullElementRow = "{\"id\":2,\"vector\":[1,2],\"objects\":[null]}";
+            DataNotMatchException rejected = Assertions.assertThrows(DataNotMatchException.class,
+                    () -> client.insert(InsertReq.builder().collectionName(source)
+                            .data(Collections.singletonList(JsonParser.parseString(nullElementRow).getAsJsonObject())).build()));
+            Assertions.assertTrue(rejected.getMessage().contains("not a JSON dict"));
             Container.ExecResult result = engine.executeJob("/milvus-nested-array-struct.conf");
             Assertions.assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
             CreateCollectionReq.StructFieldSchema expected = client.describeCollection(DescribeCollectionReq.builder()

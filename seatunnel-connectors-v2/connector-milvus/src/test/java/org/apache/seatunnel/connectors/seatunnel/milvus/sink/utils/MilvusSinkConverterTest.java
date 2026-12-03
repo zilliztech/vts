@@ -24,6 +24,9 @@ import org.apache.seatunnel.connectors.seatunnel.milvus.source.utils.MilvusSourc
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import io.milvus.v2.common.DataType;
+import io.milvus.v2.exception.DataNotMatchException;
+import io.milvus.v2.service.vector.request.InsertReq;
+import io.milvus.v2.utils.DataUtils;
 import io.milvus.v2.service.collection.request.CreateCollectionReq;
 import io.milvus.v2.service.collection.request.CreateCollectionReq.FieldSchema;
 import io.milvus.v2.service.collection.response.DescribeCollectionResp;
@@ -84,6 +87,21 @@ public class MilvusSinkConverterTest {
         Object converted = converter.convertByMilvusType(target, row.getField(0));
         Assertions.assertEquals(new Gson().toJsonTree(Arrays.asList(first, null, last)),
                 new Gson().toJsonTree(converted));
+        // SDK 3.0.14 accepts nullable parent fields and sub-fields, but rejects bare
+        // null Struct elements. Preserve the input so this fails instead of losing data.
+        DescribeCollectionResp description = DescribeCollectionResp.builder()
+                .collectionName("target")
+                .collectionSchema(CreateCollectionReq.CollectionSchema.builder()
+                        .fieldSchemaList(Collections.singletonList(FieldSchema.builder().name("id")
+                                .dataType(DataType.Int64).isPrimaryKey(true).build()))
+                        .structFields(Collections.singletonList(schema)).build()).build();
+        JsonObject data = new JsonObject();
+        data.addProperty("id", 1L);
+        data.add("objects", new Gson().toJsonTree(converted));
+        Assertions.assertThrows(DataNotMatchException.class,
+                () -> new DataUtils.InsertBuilderWrapper().convertGrpcInsertRequest(
+                        InsertReq.builder().collectionName("target").data(Collections.singletonList(data)).build(),
+                        description));
     }
 
     @Test
