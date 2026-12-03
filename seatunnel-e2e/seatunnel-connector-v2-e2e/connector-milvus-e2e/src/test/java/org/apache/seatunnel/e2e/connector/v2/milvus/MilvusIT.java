@@ -67,6 +67,7 @@ import io.milvus.v2.service.collection.request.DropCollectionReq;
 import io.milvus.v2.service.collection.request.HasCollectionReq;
 import io.milvus.v2.service.collection.request.LoadCollectionReq;
 import io.milvus.v2.service.vector.request.InsertReq;
+import io.milvus.v2.service.index.request.ListIndexesReq;
 import io.milvus.v2.service.vector.request.QueryReq;
 import io.milvus.v2.utils.SchemaUtils;
 import io.milvus.client.MilvusServiceClient;
@@ -466,15 +467,23 @@ public class MilvusIT extends TestSuiteBase implements TestResource {
                             .addFields(FieldSchema.newBuilder().setName("bounding_box").setDataType(DataType.Array)
                                     .setElementType(DataType.Array).setNullable(true).setElementNullable(true)
                                     .setTypeSchema(root)
+                                    .addTypeParams(KeyValuePair.newBuilder().setKey("max_capacity").setValue("16")))
+                            .addFields(FieldSchema.newBuilder().setName("embedding").setDataType(DataType.ArrayOfVector)
+                                    .setElementType(DataType.FloatVector).setNullable(true).setElementNullable(true)
+                                    .addTypeParams(KeyValuePair.newBuilder().setKey("dim").setValue("4"))
                                     .addTypeParams(KeyValuePair.newBuilder().setKey("max_capacity").setValue("16"))))
                     .build();
             client.createCollection(CreateCollectionReq.builder().collectionName(source)
                     .collectionSchema(SchemaUtils.convertFromGrpcCollectionSchema(wire))
-                    .indexParams(Collections.singletonList(IndexParam.builder().fieldName("vector")
-                            .indexType(IndexParam.IndexType.AUTOINDEX).metricType(IndexParam.MetricType.COSINE).build()))
+                    .indexParams(Arrays.asList(IndexParam.builder().fieldName("vector")
+                            .indexType(IndexParam.IndexType.AUTOINDEX).metricType(IndexParam.MetricType.COSINE).build(),
+                            IndexParam.builder().fieldName("objects[embedding]").indexName("idx_struct_embedding")
+                                    .indexType(IndexParam.IndexType.HNSW).metricType(IndexParam.MetricType.IP).build()))
                     .build());
-            String row = "{\"id\":1,\"vector\":[1,2],\"objects\":[{\"bounding_box\":[1.5,null,3.5]},"
-                    + "{\"bounding_box\":[]},{\"bounding_box\":null}]}";
+            String row = "{\"id\":1,\"vector\":[1,2],\"objects\":["
+                    + "{\"embedding\":[1,0,0,0],\"bounding_box\":[1.5,null,3.5]},"
+                    + "{\"embedding\":null,\"bounding_box\":[]},"
+                    + "{\"embedding\":[0,1,0,0],\"bounding_box\":null}]}";
             client.insert(InsertReq.builder().collectionName(source)
                     .data(Collections.singletonList(JsonParser.parseString(row).getAsJsonObject())).build());
             String nullElementRow = "{\"id\":2,\"vector\":[1,2],\"objects\":[null]}";
@@ -490,6 +499,8 @@ public class MilvusIT extends TestSuiteBase implements TestResource {
                     .collectionName(target).build()).getCollectionSchema().getStructFields().get(0);
             Assertions.assertEquals(SchemaUtils.convertToGrpcStructFieldSchema(expected),
                     SchemaUtils.convertToGrpcStructFieldSchema(actual));
+            Assertions.assertTrue(client.listIndexes(ListIndexesReq.builder()
+                    .collectionName(target).build()).contains("idx_struct_embedding"));
             client.loadCollection(LoadCollectionReq.builder().collectionName(target).build());
             Awaitility.await().atMost(60, TimeUnit.SECONDS).untilAsserted(() -> {
                 List<Map<String, Object>> rows = client.query(QueryReq.builder().collectionName(target)

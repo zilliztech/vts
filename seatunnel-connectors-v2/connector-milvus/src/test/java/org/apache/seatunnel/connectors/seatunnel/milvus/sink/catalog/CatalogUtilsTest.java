@@ -80,6 +80,8 @@ public class CatalogUtilsTest {
         CreateCollectionReq.StructFieldSchema original = CreateCollectionReq.StructFieldSchema.builder()
                 .name("objects").maxCapacity(16).nullable(nullable)
                 .fields(Arrays.asList(
+                        CreateCollectionReq.FieldSchema.builder().name("embedding")
+                                .dataType(DataType.FloatVector).dimension(4).isNullable(true).build(),
                         CreateCollectionReq.FieldSchema.builder().name("bounding_box")
                                 .dataType(DataType.Array).elementType(DataType.Float)
                                 .maxCapacity(4).isNullable(true).elementNullable(true).build(),
@@ -388,6 +390,45 @@ public class CatalogUtilsTest {
     // ========================
     // buildIndexParam
     // ========================
+
+    @ParameterizedTest
+    @CsvSource({"false,false,false", "false,false,true", "false,true,false", "false,true,true",
+            "true,false,false", "true,false,true", "true,true,false", "true,true,true"})
+    void preservesIndexesOnlyForSelectedStructChildren(boolean explicitSchema, boolean selected, boolean dynamic) {
+        CreateCollectionReq.StructFieldSchema struct = CreateCollectionReq.StructFieldSchema.builder()
+                .name("objects").maxCapacity(16).fields(Arrays.asList(
+                        CreateCollectionReq.FieldSchema.builder().name("embedding")
+                                .dataType(DataType.FloatVector).dimension(4).build(),
+                        CreateCollectionReq.FieldSchema.builder().name("bounding_box")
+                                .dataType(DataType.Array).elementType(DataType.Float).maxCapacity(4).build())).build();
+        Map<String, String> index = new HashMap<>();
+        index.put("fieldName", "objects[embedding]");
+        index.put("indexName", "idx_struct_embedding");
+        index.put("indexType", "HNSW");
+        index.put("metricType", "IP");
+        Map<String, String> options = new HashMap<>();
+        options.put(MilvusConstants.INDEX_LIST, gson.toJson(Collections.singletonList(index)));
+        CatalogTable table = buildCatalogTable(Arrays.asList(
+                buildColumn("id", BasicType.LONG_TYPE, null), MilvusSourceConverter.convertStructFieldToColumn(struct)), options);
+        Map<String, Object> config = new HashMap<>();
+        config.put("struct_fields", Collections.singletonList(selected ? "objects" : "other"));
+        config.put("enable_dynamic_field", dynamic);
+        if (explicitSchema) {
+            Map<String, Object> id = new HashMap<>();
+            id.put("field_name", "id");
+            id.put("data_type", DataType.Int64.getCode());
+            config.put("field_schema", Collections.singletonList(id));
+        }
+        CatalogUtils utils = new CatalogUtils(null, ReadonlyConfig.fromMap(config));
+        List<IndexParam> actual = utils.parseIndexParamsFromSource(table);
+        Assertions.assertEquals(selected ? 1 : 0, actual.size());
+        if (selected) {
+            Assertions.assertEquals("objects[embedding]", actual.get(0).getFieldName());
+            Assertions.assertEquals("idx_struct_embedding", actual.get(0).getIndexName());
+            Assertions.assertEquals(IndexParam.IndexType.HNSW, actual.get(0).getIndexType());
+            Assertions.assertEquals(IndexParam.MetricType.IP, actual.get(0).getMetricType());
+        }
+    }
 
     @Test
     void testBuildIndexParam_fieldInTarget_returnsIndex() {
