@@ -32,9 +32,17 @@
         <!-- Includes nested Array sub-fields and element-level nullability support
              (milvus-io/milvus-sdk-java#2188), plus refreshable workload identity. -->
         <milvus.sdk.version>3.0.14</milvus.sdk.version>
+        <azure.sdk.bom.version>1.2.35</azure.sdk.bom.version>
     </properties>
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>com.azure</groupId>
+                <artifactId>azure-sdk-bom</artifactId>
+                <version>${azure.sdk.bom.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>com.google.code.gson</groupId>
                 <artifactId>gson</artifactId>
