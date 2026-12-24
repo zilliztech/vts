@@ -29,6 +29,11 @@
 
     <dependencies>
         <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+            <version>4.12.0</version>
+        </dependency>
+        <dependency>
             <groupId>com.github.oshi</groupId>
             <artifactId>oshi-core</artifactId>
         </dependency>
@@ -69,7 +74,7 @@
 
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-jetty9-9.4.56</artifactId>
+            <artifactId>seatunnel-jetty-12-ee8</artifactId>
             <version>${project.version}</version>
             <classifier>optional</classifier>
         </dependency>

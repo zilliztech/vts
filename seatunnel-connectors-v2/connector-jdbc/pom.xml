@@ -31,7 +31,6 @@
 
     <properties>
         <mysql.version>8.0.27</mysql.version>
-        <postgresql.version>42.4.3</postgresql.version>
         <dm-jdbc.version>8.1.2.141</dm-jdbc.version>
         <sqlserver.version>9.2.1.jre8</sqlserver.version>
         <phoenix.version>5.2.5-HBase-2.x</phoenix.version>
@@ -52,7 +51,6 @@
         <oceanbase.jdbc.version>2.4.12</oceanbase.jdbc.version>
         <xugu.jdbc.version>12.2.0</xugu.jdbc.version>
         <iris.jdbc.version>3.0.0</iris.jdbc.version>
-        <tikv.version>3.2.0</tikv.version>
         <opengauss.jdbc.version>5.1.0-og</opengauss.jdbc.version>
         <mariadb.jdbc.version>3.5.1</mariadb.jdbc.version>
         <highgo.version>6.2.3</highgo.version>
@@ -207,11 +205,6 @@
                 <scope>provided</scope>
             </dependency>
             <dependency>
-                <groupId>org.tikv</groupId>
-                <artifactId>tikv-client-java</artifactId>
-                <version>${tikv.version}</version>
-            </dependency>
-            <dependency>
                 <groupId>org.opengauss</groupId>
                 <artifactId>opengauss-jdbc</artifactId>
                 <version>${opengauss.jdbc.version}</version>
@@ -334,10 +327,6 @@
         <dependency>
             <groupId>com.intersystems</groupId>
             <artifactId>intersystems-jdbc</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.tikv</groupId>
-            <artifactId>tikv-client-java</artifactId>
         </dependency>
         <dependency>
             <groupId>org.opengauss</groupId>

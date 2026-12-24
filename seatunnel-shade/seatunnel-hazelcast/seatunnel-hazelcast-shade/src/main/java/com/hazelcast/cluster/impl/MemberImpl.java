@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2008-2022, Hazelcast, Inc. All Rights Reserved.
+ * Copyright (c) 2008-2026, Hazelcast, Inc. All Rights Reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -35,10 +35,13 @@ import java.util.UUID;
 import static com.hazelcast.instance.EndpointQualifier.MEMBER;
 import static com.hazelcast.internal.util.Preconditions.isNotNull;
 
-public final class MemberImpl extends AbstractMember
+public final class MemberImpl
+        extends AbstractMember
         implements Member, HazelcastInstanceAware, IdentifiedDataSerializable {
 
-    /** Denotes that member list join version of a member is not known yet. */
+    /**
+     * Denotes that member list join version of a member is not known yet.
+     */
     public static final int NA_MEMBER_LIST_JOIN_VERSION = -1;
 
     private boolean localMember;
@@ -47,52 +50,23 @@ public final class MemberImpl extends AbstractMember
     private volatile HazelcastInstanceImpl instance;
     private volatile ILogger logger;
 
-    public MemberImpl() {}
+    public MemberImpl() {
+    }
 
     public MemberImpl(Address address, MemberVersion version, boolean localMember) {
-        this(
-                newHashMap(MEMBER, address),
-                address,
-                version,
-                localMember,
-                null,
-                null,
-                false,
-                NA_MEMBER_LIST_JOIN_VERSION,
-                null);
+        this(newHashMap(MEMBER, address), address, version, localMember, null, null,
+                false, NA_MEMBER_LIST_JOIN_VERSION, null);
     }
 
     public MemberImpl(Address address, MemberVersion version, boolean localMember, UUID uuid) {
-        this(
-                newHashMap(MEMBER, address),
-                address,
-                version,
-                localMember,
-                uuid,
-                null,
-                false,
-                NA_MEMBER_LIST_JOIN_VERSION,
-                null);
+        this(newHashMap(MEMBER, address), address, version, localMember, uuid, null, false,
+                NA_MEMBER_LIST_JOIN_VERSION, null);
     }
 
-    private MemberImpl(
-            Map<EndpointQualifier, Address> addresses,
-            MemberVersion version,
-            boolean localMember,
-            UUID uuid,
-            Map<String, String> attributes,
-            boolean liteMember,
-            int memberListJoinVersion,
-            HazelcastInstanceImpl instance) {
-        this(
-                addresses,
-                addresses.get(MEMBER),
-                version,
-                localMember,
-                uuid,
-                attributes,
-                liteMember,
-                memberListJoinVersion,
+    protected MemberImpl(Map<EndpointQualifier, Address> addresses, MemberVersion version, boolean localMember,
+                       UUID uuid, Map<String, String> attributes, boolean liteMember, int memberListJoinVersion,
+                       HazelcastInstanceImpl instance) {
+        this(addresses, addresses.get(MEMBER), version, localMember, uuid, attributes, liteMember, memberListJoinVersion,
                 instance);
     }
 
@@ -103,16 +77,9 @@ public final class MemberImpl extends AbstractMember
         this.instance = member.instance;
     }
 
-    private MemberImpl(
-            Map<EndpointQualifier, Address> addresses,
-            Address address,
-            MemberVersion version,
-            boolean localMember,
-            UUID uuid,
-            Map<String, String> attributes,
-            boolean liteMember,
-            int memberListJoinVersion,
-            HazelcastInstanceImpl instance) {
+    private MemberImpl(Map<EndpointQualifier, Address> addresses, Address address, MemberVersion version,
+                       boolean localMember, UUID uuid, Map<String, String> attributes, boolean liteMember,
+                       int memberListJoinVersion, HazelcastInstanceImpl instance) {
         super(addresses, address, version, uuid, attributes, liteMember);
         this.memberListJoinVersion = memberListJoinVersion;
         this.localMember = localMember;
@@ -126,8 +93,8 @@ public final class MemberImpl extends AbstractMember
 
     @Override
     public void setHazelcastInstance(HazelcastInstance hazelcastInstance) {
-        if (hazelcastInstance instanceof HazelcastInstanceImpl) {
-            instance = (HazelcastInstanceImpl) hazelcastInstance;
+        if (hazelcastInstance instanceof HazelcastInstanceImpl impl) {
+            instance = impl;
             localMember = instance.node.address.equals(address);
             logger = instance.node.getLogger(this.getClass().getName());
         }
@@ -153,16 +120,14 @@ public final class MemberImpl extends AbstractMember
 
     private void ensureLocalMember() {
         if (!localMember) {
-            throw new UnsupportedOperationException(
-                    "Attributes on remote members must not be changed");
+            throw new UnsupportedOperationException("Attributes on remote members must not be changed");
         }
     }
 
     public void setAttribute(String key, String value) {
         ensureLocalMember();
         if (instance != null && instance.node.clusterService.isJoined()) {
-            throw new UnsupportedOperationException(
-                    "Attributes can not be changed after instance has started");
+            throw new UnsupportedOperationException("Attributes can not be changed after instance has started");
         }
 
         isNotNull(key, "key");
@@ -179,6 +144,7 @@ public final class MemberImpl extends AbstractMember
         }
     }
 
+    @Override
     public int getFactoryId() {
         return ClusterDataSerializerHook.F_ID;
     }
@@ -190,7 +156,7 @@ public final class MemberImpl extends AbstractMember
 
     public static class Builder {
         private Address address;
-        private Map<EndpointQualifier, Address> addressMap;
+        private  Map<EndpointQualifier, Address> addressMap;
 
         private Map<String, String> attributes;
         private boolean localMember;
@@ -258,26 +224,16 @@ public final class MemberImpl extends AbstractMember
             if (address == null) {
                 address = addressMap.get(MEMBER);
             }
-            return new MemberImpl(
-                    addressMap,
-                    address,
-                    version,
-                    localMember,
-                    uuid,
-                    attributes,
-                    liteMember,
-                    memberListJoinVersion,
-                    instance);
+            return new MemberImpl(addressMap, address, version, localMember, uuid,
+                    attributes, liteMember, memberListJoinVersion, instance);
         }
     }
 
-    private static Map<EndpointQualifier, Address> newHashMap(
-            EndpointQualifier member, Address address) {
+    private static Map<EndpointQualifier, Address> newHashMap(EndpointQualifier member, Address address) {
         Map<EndpointQualifier, Address> result = new HashMap<>();
         result.put(member, address);
         return result;
     }
-
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder("Member [");

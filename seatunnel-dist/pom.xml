@@ -116,7 +116,6 @@
                 <docker.verify.skip>false</docker.verify.skip>
                 <docker.push.skip>false</docker.push.skip>
                 <mysql.version>8.0.27</mysql.version>
-                <postgresql.version>42.4.3</postgresql.version>
                 <postgis.jdbc.version>2.5.1</postgis.jdbc.version>
                 <dm-jdbc.version>8.1.2.141</dm-jdbc.version>
                 <sqlserver.version>9.2.1.jre8</sqlserver.version>
@@ -265,7 +264,6 @@
                 <dependency>
                     <groupId>org.postgresql</groupId>
                     <artifactId>postgresql</artifactId>
-                    <version>${postgresql.version}</version>
                     <scope>provided</scope>
                 </dependency>
                 <dependency>
@@ -370,12 +368,6 @@
                     <artifactId>seatunnel-hadoop-aws</artifactId>
                     <version>${project.version}</version>
                     <classifier>optional</classifier>
-                    <scope>provided</scope>
-                </dependency>
-                <dependency>
-                    <groupId>com.amazonaws</groupId>
-                    <artifactId>aws-java-sdk-bundle</artifactId>
-                    <version>${aws-java-sdk.version}</version>
                     <scope>provided</scope>
                 </dependency>
                 <dependency>
@@ -663,7 +655,6 @@
                 <dependency>
                     <groupId>org.postgresql</groupId>
                     <artifactId>postgresql</artifactId>
-                    <version>42.4.3</version>
                 </dependency>
             </dependencies>
             <build>

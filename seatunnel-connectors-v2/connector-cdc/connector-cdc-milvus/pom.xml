@@ -32,7 +32,7 @@
     <properties>
         <!-- Must stay aligned with connector-milvus: DataType.Text only exists
              from 3.0.4 onwards, so the SDK has to be able to deserialize it. -->
-        <milvus.sdk.version>3.0.9</milvus.sdk.version>
+        <milvus.sdk.version>3.0.15</milvus.sdk.version>
     </properties>
 
     <dependencies>
