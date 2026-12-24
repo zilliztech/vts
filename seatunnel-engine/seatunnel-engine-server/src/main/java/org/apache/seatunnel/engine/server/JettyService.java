@@ -18,10 +18,10 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Server;
-import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.DefaultServlet;
-import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.FilterHolder;
-import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletContextHandler;
-import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletHolder;
+import org.apache.seatunnel.shade.org.eclipse.jetty.ee8.servlet.DefaultServlet;
+import org.apache.seatunnel.shade.org.eclipse.jetty.ee8.servlet.FilterHolder;
+import org.apache.seatunnel.shade.org.eclipse.jetty.ee8.servlet.ServletContextHandler;
+import org.apache.seatunnel.shade.org.eclipse.jetty.ee8.servlet.ServletHolder;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
@@ -109,7 +109,7 @@ public class JettyService {
         ServletHolder defaultServlet = new ServletHolder("default", DefaultServlet.class);
         URL uiResource = JettyService.class.getClassLoader().getResource("ui");
         if (uiResource != null) {
-            defaultServlet.setInitParameter("resourceBase", uiResource.toExternalForm());
+            defaultServlet.setInitParameter("baseResource", uiResource.toExternalForm());
         } else {
             log.warn("UI resources not found in classpath");
         }

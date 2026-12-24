@@ -27,7 +27,8 @@
 
     <properties>
         <!--  SeaTunnel Engine use     -->
-        <hazelcast.version>5.1</hazelcast.version>
+        <hazelcast.version>5.7.0</hazelcast.version>
+        <json-java.version>20261213</json-java.version>
     </properties>
 
     <dependencies>
@@ -35,6 +36,12 @@
             <groupId>com.hazelcast</groupId>
             <artifactId>hazelcast</artifactId>
             <version>${hazelcast.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.json</groupId>
+            <artifactId>json</artifactId>
+            <version>${json-java.version}</version>
+            <optional>true</optional>
         </dependency>
     </dependencies>
 
@@ -61,13 +68,37 @@
                             <excludes>
                                 <exclude>META-INF/MANIFEST.MF</exclude>
                                 <exclude>META-INF/NOTICE</exclude>
-                                <exclude>com/hazelcast/internal/cluster/impl/MembershipManager.class</exclude>
-                                <exclude>com/hazelcast/internal/cluster/impl/MemberMap.class</exclude>
-                                <exclude>com/hazelcast/internal/cluster/impl/ClusterServiceImpl.class</exclude>
-                                <exclude>com/hazelcast/cluster/impl/MemberImpl.class</exclude>
                             </excludes>
                         </filter>
+                        <filter>
+                            <artifact>com.hazelcast:hazelcast</artifact>
+                            <excludes>
+                                <exclude>com/hazelcast/internal/cluster/impl/MembershipManager.class</exclude>
+                                <exclude>com/hazelcast/internal/cluster/impl/MembershipManager$*.class</exclude>
+                                <exclude>com/hazelcast/internal/cluster/impl/MemberMap.class</exclude>
+                                <exclude>com/hazelcast/internal/cluster/impl/MemberMap$*.class</exclude>
+                                <exclude>com/hazelcast/internal/cluster/impl/ClusterServiceImpl.class</exclude>
+                                <exclude>com/hazelcast/internal/cluster/impl/ClusterServiceImpl$*.class</exclude>
+                                <exclude>com/hazelcast/cluster/impl/MemberImpl.class</exclude>
+                                <exclude>com/hazelcast/cluster/impl/MemberImpl$*.class</exclude>
+                                <!-- Replace Hazelcast's bundled JSON-java with the patched dependency. -->
+                                <exclude>com/hazelcast/shaded/org/json/**</exclude>
+                                <exclude>META-INF/maven/org.json/json/**</exclude>
+                            </excludes>
+                        </filter>
+                        <filter>
+                            <artifact>org.json:json</artifact>
+                            <includes>
+                                <include>**</include>
+                            </includes>
+                        </filter>
                     </filters>
+                    <relocations>
+                        <relocation>
+                            <pattern>org.json</pattern>
+                            <shadedPattern>com.hazelcast.shaded.org.json</shadedPattern>
+                        </relocation>
+                    </relocations>
                     <transformers>
                         <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheLicenseResourceTransformer" />
                         <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer" />

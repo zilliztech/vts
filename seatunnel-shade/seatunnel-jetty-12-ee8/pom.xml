@@ -22,7 +22,7 @@
         <version>2.3.11-SNAPSHOT</version>
     </parent>
 
-    <artifactId>seatunnel-jetty9-9.4.56</artifactId>
+    <artifactId>seatunnel-jetty-12-ee8</artifactId>
 
     <name>SeaTunnel : Shade : Jetty</name>
 
@@ -33,8 +33,8 @@
             <version>${jetty.version}</version>
         </dependency>
         <dependency>
-            <groupId>org.eclipse.jetty</groupId>
-            <artifactId>jetty-servlet</artifactId>
+            <groupId>org.eclipse.jetty.ee8</groupId>
+            <artifactId>jetty-ee8-servlet</artifactId>
             <version>${jetty.version}</version>
         </dependency>
     </dependencies>
@@ -51,7 +51,7 @@
                         </goals>
                         <phase>package</phase>
                         <configuration>
-                            <finalName>seatunnel-jetty9-9.4.56</finalName>
+                            <finalName>seatunnel-jetty-12-ee8</finalName>
                             <createSourcesJar>true</createSourcesJar>
                             <shadeSourcesContent>true</shadeSourcesContent>
                             <shadedArtifactAttached>false</shadedArtifactAttached>
@@ -89,7 +89,7 @@
                         <configuration>
                             <artifacts>
                                 <artifact>
-                                    <file>${basedir}/target/seatunnel-jetty9-9.4.56.jar</file>
+                                    <file>${basedir}/target/seatunnel-jetty-12-ee8.jar</file>
                                     <type>jar</type>
                                     <classifier>optional</classifier>
                                 </artifact>

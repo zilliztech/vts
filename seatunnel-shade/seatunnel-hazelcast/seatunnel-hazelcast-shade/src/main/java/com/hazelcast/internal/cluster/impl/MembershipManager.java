@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2008-2022, Hazelcast, Inc. All Rights Reserved.
+ * Copyright (c) 2008-2026, Hazelcast, Inc. All Rights Reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -22,8 +22,10 @@ import com.hazelcast.cluster.ClusterState;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.cluster.MembershipEvent;
 import com.hazelcast.cluster.impl.MemberImpl;
-import com.hazelcast.instance.EndpointQualifier;
+import com.hazelcast.core.HazelcastException;
+import com.hazelcast.cp.internal.RaftServiceUtil;
 import com.hazelcast.instance.impl.Node;
+import com.hazelcast.internal.cluster.Joiner;
 import com.hazelcast.internal.cluster.MemberInfo;
 import com.hazelcast.internal.cluster.impl.operations.FetchMembersViewOp;
 import com.hazelcast.internal.cluster.impl.operations.MembersUpdateOp;
@@ -44,6 +46,9 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.properties.ClusterProperty;
 import com.hazelcast.spi.properties.HazelcastProperties;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -67,7 +72,16 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.logging.Level;
 
+import static com.hazelcast.cluster.impl.MemberImpl.NA_MEMBER_LIST_JOIN_VERSION;
+import static com.hazelcast.instance.EndpointQualifier.MEMBER;
+import static com.hazelcast.internal.cluster.impl.ClusterServiceImpl.CLUSTER_EXECUTOR_NAME;
+import static com.hazelcast.internal.cluster.impl.ClusterServiceImpl.MEMBERSHIP_EVENT_EXECUTOR_NAME;
+import static com.hazelcast.internal.cluster.impl.ClusterServiceImpl.SERVICE_NAME;
+import static com.hazelcast.spi.impl.executionservice.ExecutionService.ASYNC_EXECUTOR;
+import static com.hazelcast.spi.properties.ClusterProperty.MASTERSHIP_CLAIM_TIMEOUT_SECONDS;
+import static com.hazelcast.spi.properties.ClusterProperty.PARTIAL_MEMBER_DISCONNECTION_RESOLUTION_HEARTBEAT_COUNT;
 import static java.lang.Math.min;
+import static java.lang.String.format;
 import static java.util.Collections.unmodifiableMap;
 import static java.util.Collections.unmodifiableSet;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -75,8 +89,9 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static java.util.stream.Collectors.toList;
 
 /**
- * MembershipManager maintains member list and version, manages member update, suspicion and removal
- * mechanisms. Also, initiates and manages mastership claim process.
+ * MembershipManager maintains member list and version, manages member update,
+ * suspicion and removal mechanisms. Also, initiates and manages mastership
+ * claim process.
  *
  * @since 3.9
  */
@@ -92,21 +107,18 @@ public class MembershipManager {
     private final Lock clusterServiceLock;
     private final ILogger logger;
 
-    private final AtomicReference<MemberMap> memberMapRef =
-            new AtomicReference<>(MemberMap.empty());
+    private final AtomicReference<MemberMap> memberMapRef = new AtomicReference<>(MemberMap.empty());
 
     /**
-     * Members removed from active cluster members list while cluster state doesn't allow new
-     * members to join, such as FROZEN or PASSIVE.
-     *
-     * <p>Missing members are associated with either their {@code UUID} or their {@code Address}
+     * Members removed from active cluster members list while cluster state
+     * doesn't allow new members to join, such as FROZEN or PASSIVE.
+     * <p>
+     * Missing members are associated with either their {@code UUID} or their {@code Address}
      * depending on Persistence is enabled or not.
      */
-    private final AtomicReference<Map<Object, MemberImpl>> missingMembersRef =
-            new AtomicReference<>(Collections.emptyMap());
+    private final AtomicReference<Map<Object, MemberImpl>> missingMembersRef = new AtomicReference<>(Collections.emptyMap());
 
-    private final Set<MemberImpl> suspectedMembers =
-            Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Set<MemberImpl> suspectedMembers = ConcurrentHashMap.newKeySet();
     private final int mastershipClaimTimeoutSeconds;
     private final boolean partialDisconnectionDetectionEnabled;
     private final PartialDisconnectionHandler partialDisconnectionHandler;
@@ -117,41 +129,29 @@ public class MembershipManager {
         this.clusterServiceLock = clusterServiceLock;
         this.nodeEngine = node.getNodeEngine();
         this.logger = node.getLogger(getClass());
-        this.mastershipClaimTimeoutSeconds =
-                node.getProperties().getInteger(ClusterProperty.MASTERSHIP_CLAIM_TIMEOUT_SECONDS);
-        int partialDisconnectionResolutionHeartbeatCount =
-                node.getProperties()
-                        .getInteger(
-                                ClusterProperty
-                                        .PARTIAL_MEMBER_DISCONNECTION_RESOLUTION_HEARTBEAT_COUNT);
-        this.partialDisconnectionDetectionEnabled =
-                partialDisconnectionResolutionHeartbeatCount > 0;
+        this.mastershipClaimTimeoutSeconds = node.getProperties().getInteger(MASTERSHIP_CLAIM_TIMEOUT_SECONDS);
+        int partialDisconnectionResolutionHeartbeatCount = node.getProperties().getInteger(
+                PARTIAL_MEMBER_DISCONNECTION_RESOLUTION_HEARTBEAT_COUNT);
+        this.partialDisconnectionDetectionEnabled = partialDisconnectionResolutionHeartbeatCount > 0;
         this.partialDisconnectionHandler = new PartialDisconnectionHandler(node.getProperties());
 
         registerThisMember();
     }
 
     /**
-     * Initializes the {@link MembershipManager}. It will schedule the member list publication to
-     * the {@link ClusterProperty#MEMBER_LIST_PUBLISH_INTERVAL_SECONDS} interval.
+     * Initializes the {@link MembershipManager}.
+     * It will schedule the member list publication to the {@link ClusterProperty#MEMBER_LIST_PUBLISH_INTERVAL_SECONDS} interval.
      */
     void init() {
         ExecutionService executionService = nodeEngine.getExecutionService();
         HazelcastProperties hazelcastProperties = node.getProperties();
 
-        executionService.register(
-                MASTERSHIP_CLAIM_EXECUTOR_NAME, 1, Integer.MAX_VALUE, ExecutorType.CACHED);
+        executionService.register(MASTERSHIP_CLAIM_EXECUTOR_NAME, 1, Integer.MAX_VALUE, ExecutorType.CACHED);
 
-        long memberListPublishInterval =
-                hazelcastProperties.getSeconds(
-                        ClusterProperty.MEMBER_LIST_PUBLISH_INTERVAL_SECONDS);
+        long memberListPublishInterval = hazelcastProperties.getSeconds(ClusterProperty.MEMBER_LIST_PUBLISH_INTERVAL_SECONDS);
         memberListPublishInterval = (memberListPublishInterval > 0 ? memberListPublishInterval : 1);
-        executionService.scheduleWithRepetition(
-                ClusterServiceImpl.CLUSTER_EXECUTOR_NAME,
-                this::publishMemberList,
-                memberListPublishInterval,
-                memberListPublishInterval,
-                SECONDS);
+        executionService.scheduleWithRepetition(CLUSTER_EXECUTOR_NAME, this::publishMemberList,
+                memberListPublishInterval, memberListPublishInterval, SECONDS);
     }
 
     private void registerThisMember() {
@@ -180,7 +180,6 @@ public class MembershipManager {
         return memberMap.getMember(address, uuid);
     }
 
-    // add for seatunnel
     public boolean allNodeIsLite() {
         MemberMap memberMap = memberMapRef.get();
         for (MemberImpl member : memberMap.getMembers()) {
@@ -200,7 +199,7 @@ public class MembershipManager {
         return (Set) memberMapRef.get().getMembers();
     }
 
-    MemberMap getMemberMap() {
+    public MemberMap getMemberMap() {
         return memberMapRef.get();
     }
 
@@ -222,13 +221,8 @@ public class MembershipManager {
         try {
             if (!clusterService.isMaster() || !clusterService.isJoined()) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "Cannot publish member list to "
-                                    + target
-                                    + ". Is-master: "
-                                    + clusterService.isMaster()
-                                    + ", joined: "
-                                    + clusterService.isJoined());
+                    logger.fine("Cannot publish member list to " + target + ". Is-master: "
+                            + clusterService.isMaster() + ", joined: " + clusterService.isJoined());
                 }
 
                 return;
@@ -241,23 +235,18 @@ public class MembershipManager {
             MemberImpl member = memberMap.getMember(target);
             if (member == null) {
                 if (logger.isFineEnabled()) {
-                    logger.fine("Not member: " + target + ", cannot send member list.");
+                    logger.fine("Not member: %s, cannot send member list.", target);
                 }
 
                 return;
             }
 
             if (logger.isFineEnabled()) {
-                logger.fine("Sending member list to member: " + target + " " + memberListString());
+                logger.fine("Sending member list to member: %s %s", target, memberListString());
             }
 
-            MembersUpdateOp op =
-                    new MembersUpdateOp(
-                            member.getUuid(),
-                            memberMap.toMembersView(),
-                            clusterService.getClusterTime(),
-                            null,
-                            false);
+            MembersUpdateOp op = new MembersUpdateOp(member.getUuid(), memberMap.toMembersView(),
+                    clusterService.getClusterTime(), null, false);
             op.setCallerUuid(clusterService.getThisUuid());
             nodeEngine.getOperationService().send(op, target);
         } finally {
@@ -274,26 +263,15 @@ public class MembershipManager {
         }
     }
 
-    /**
-     * Invoked on the master to send the member list (see {@link MembersUpdateOp}) to non-master
-     * nodes.
-     */
+    /** Invoked on the master to send the member list (see {@link MembersUpdateOp}) to non-master nodes. */
     private void sendMemberListToOthers() {
-        if (!clusterService.isMaster()
-                || !clusterService.isJoined()
+        if (!clusterService.isMaster() || !clusterService.isJoined()
                 || clusterService.getClusterJoinManager().isMastershipClaimInProgress()) {
             if (logger.isFineEnabled()) {
-                logger.fine(
-                        "Cannot publish member list to cluster. Is-master: "
-                                + clusterService.isMaster()
-                                + ", joined: "
-                                + clusterService.isJoined()
-                                + " , mastership claim in progress: "
-                                + clusterService
-                                        .getClusterJoinManager()
-                                        .isMastershipClaimInProgress());
+                logger.fine("Cannot publish member list to cluster. Is-master: " + clusterService.isMaster()
+                        + ", joined: " + clusterService.isJoined() + " , mastership claim in progress: "
+                        + clusterService.getClusterJoinManager().isMastershipClaimInProgress());
             }
-
             return;
         }
 
@@ -301,7 +279,7 @@ public class MembershipManager {
         MembersView membersView = memberMap.toMembersView();
 
         if (logger.isFineEnabled()) {
-            logger.fine("Sending member list to the non-master nodes: " + memberListString());
+            logger.fine("Sending member list to the non-master nodes: %s", memberListString());
         }
 
         for (MemberImpl member : memberMap.getMembers()) {
@@ -309,13 +287,8 @@ public class MembershipManager {
                 continue;
             }
 
-            MembersUpdateOp op =
-                    new MembersUpdateOp(
-                            member.getUuid(),
-                            membersView,
-                            clusterService.getClusterTime(),
-                            null,
-                            false);
+            MembersUpdateOp op = new MembersUpdateOp(member.getUuid(), membersView,
+                    clusterService.getClusterTime(), null, false);
             op.setCallerUuid(clusterService.getThisUuid());
             nodeEngine.getOperationService().send(op, member.getAddress());
         }
@@ -324,14 +297,10 @@ public class MembershipManager {
     String memberListString() {
         MemberMap memberMap = getMemberMap();
         Collection<MemberImpl> members = memberMap.getMembers();
-        StringBuilder sb =
-                new StringBuilder("\n\nMembers {")
-                        .append("size:")
-                        .append(members.size())
-                        .append(", ")
-                        .append("ver:")
-                        .append(memberMap.getVersion())
-                        .append("} [");
+        StringBuilder sb = new StringBuilder("\n\nMembers {")
+                .append("size:").append(members.size()).append(", ")
+                .append("ver:").append(memberMap.getVersion())
+                .append("} [");
 
         for (Member member : members) {
             sb.append("\n\t").append(member);
@@ -346,20 +315,19 @@ public class MembershipManager {
 
         Collection<MemberImpl> addedMembers = new LinkedList<>();
         Collection<MemberImpl> removedMembers = new LinkedList<>();
-        ClusterHeartbeatManager clusterHeartbeatManager =
-                clusterService.getClusterHeartbeatManager();
+        ClusterHeartbeatManager clusterHeartbeatManager = clusterService.getClusterHeartbeatManager();
 
         MemberImpl[] members = new MemberImpl[membersView.size()];
         int memberIndex = 0;
         // Indicates whether we received a notification on lite member membership change
-        // (e.g. its promotion to a data member)
+        // (e.g. its promotion to a data member or demotion to a lite member)
         boolean updatedLiteMember = false;
         for (MemberInfo memberInfo : membersView.getMembers()) {
             Address address = memberInfo.getAddress();
             MemberImpl member = currentMemberMap.getMember(address);
 
             if (member != null && member.getUuid().equals(memberInfo.getUuid())) {
-                if (member.isLiteMember()) {
+                if (member.isLiteMember() != memberInfo.isLiteMember()) {
                     updatedLiteMember = true;
                 }
                 member = createNewMemberImplIfChanged(memberInfo, member);
@@ -399,20 +367,21 @@ public class MembershipManager {
         }
 
         for (MemberImpl member : removedMembers) {
+            clusterService.getClusterJoinManager().addLeftMember(member);
             closeConnections(member.getAddress(), "Member left event received from master");
             handleMemberRemove(memberMapRef.get(), member);
         }
 
         clusterService.getClusterJoinManager().insertIntoRecentlyJoinedMemberSet(addedMembers);
-        sendMembershipEvents(
-                currentMemberMap.getMembers(), addedMembers, !clusterService.isJoined());
+        sendMembershipEvents(currentMemberMap.getMembers(), addedMembers, !clusterService.isJoined());
 
         removeFromMissingMembers(members);
+        removeFromCPMissingMembers(membersView);
 
         clusterHeartbeatManager.heartbeat();
         clusterService.printMemberList();
 
-        // async call
+        //async call
         node.getNodeExtension().scheduleClusterVersionAutoUpgrade();
     }
 
@@ -425,16 +394,19 @@ public class MembershipManager {
             } else {
                 member = createMember(newMemberInfo, member.getAttributes());
             }
+        } else if (!member.isLiteMember() && newMemberInfo.isLiteMember()) {
+            // data member demoted
+            logger.info(member + " is demoted to lite member.");
+            if (member.localMember()) {
+                member = clusterService.demoteAndGetLocalMember();
+            } else {
+                member = createMember(newMemberInfo, member.getAttributes());
+            }
         } else if (member.getMemberListJoinVersion() != newMemberInfo.getMemberListJoinVersion()) {
-            if (member.getMemberListJoinVersion() != MemberImpl.NA_MEMBER_LIST_JOIN_VERSION) {
+            if (member.getMemberListJoinVersion() != NA_MEMBER_LIST_JOIN_VERSION) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "Member list join version of "
-                                    + member
-                                    + " is changed to "
-                                    + newMemberInfo.getMemberListJoinVersion()
-                                    + " from "
-                                    + member.getMemberListJoinVersion());
+                    logger.fine("Member list join version of " + member + " is changed to "
+                            + newMemberInfo.getMemberListJoinVersion() + " from " + member.getMemberListJoinVersion());
                 }
             }
             if (member.localMember()) {
@@ -456,8 +428,7 @@ public class MembershipManager {
         boolean localMember = thisAddress.equals(address);
 
         MemberImpl.Builder builder;
-        if (memberInfo.getAddressMap() != null
-                && memberInfo.getAddressMap().containsKey(EndpointQualifier.MEMBER)) {
+        if (memberInfo.getAddressMap() != null && memberInfo.getAddressMap().containsKey(MEMBER)) {
             builder = new MemberImpl.Builder(memberInfo.getAddressMap());
         } else {
             builder = new MemberImpl.Builder(memberInfo.getAddress());
@@ -498,12 +469,8 @@ public class MembershipManager {
                 level = Level.FINE;
             }
             if (repair) {
-                logger.log(
-                        level,
-                        member
-                                + " is returning with a new identity. Old one was: "
-                                + missingMember
-                                + ". Will update partition table with the new identity.");
+                logger.log(level, member + " is returning with a new identity. Old one was: " + missingMember
+                        + ". Will update partition table with the new identity.");
                 InternalPartitionServiceImpl partitionService = node.partitionService;
                 partitionService.replaceMember(missingMember, member);
             }
@@ -512,25 +479,20 @@ public class MembershipManager {
 
     void setLocalMemberListJoinVersion(int memberListJoinVersion) {
         MemberImpl localMember = getLocalMember();
-        if (memberListJoinVersion != MemberImpl.NA_MEMBER_LIST_JOIN_VERSION) {
+        if (memberListJoinVersion != NA_MEMBER_LIST_JOIN_VERSION) {
             localMember.setMemberListJoinVersion(memberListJoinVersion);
             if (logger.isFineEnabled()) {
-                logger.fine("Local member list join version is set to " + memberListJoinVersion);
+                logger.fine("Local member list join version is set to %s", memberListJoinVersion);
             }
         } else if (logger.isFineEnabled()) {
-            logger.fine(
-                    "No member list join version is available during join. Local member list join version: "
-                            + localMember.getMemberListJoinVersion());
+            logger.fine("No member list join version is available during join. Local member list join version: %s",
+                    localMember.getMemberListJoinVersion());
         }
     }
 
     void setMembers(MemberMap memberMap) {
         if (logger.isFineEnabled()) {
-            logger.fine(
-                    "Setting members "
-                            + memberMap.getMembers()
-                            + ", version: "
-                            + memberMap.getVersion());
+            logger.fine("Setting members %s, version: %s", memberMap.getMembers(), memberMap.getVersion());
         }
         clusterServiceLock.lock();
         try {
@@ -546,13 +508,9 @@ public class MembershipManager {
         Iterator<MemberImpl> it = suspectedMembers.iterator();
         while (it.hasNext()) {
             Member suspectedMember = it.next();
-            if (memberMap.getMember(suspectedMember.getAddress(), suspectedMember.getUuid())
-                    == null) {
+            if (memberMap.getMember(suspectedMember.getAddress(), suspectedMember.getUuid()) == null) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "Removing suspected address "
-                                    + suspectedMember.getAddress()
-                                    + ", it's no longer a member.");
+                    logger.fine("Removing suspected address %s, it's no longer a member.", suspectedMember.getAddress());
                 }
 
                 it.remove();
@@ -577,14 +535,10 @@ public class MembershipManager {
 
             MemberMap memberMap = getMemberMap();
             Address masterAddress = clusterService.getMasterAddress();
-            if (memberMap.isBeforeThan(member.getAddress(), masterAddress)) {
+            if (masterAddress != null && memberMap.isBeforeThan(member.getAddress(), masterAddress)) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "Not removing suspicion of "
-                                    + member
-                                    + " since it is before than current master "
-                                    + masterAddress
-                                    + " in member list.");
+                    logger.fine("Not removing suspicion of %s since it is before than current master %s in member list.",
+                            member, masterAddress);
                 }
 
                 return false;
@@ -599,28 +553,18 @@ public class MembershipManager {
         return true;
     }
 
-    void handleExplicitSuspicionTrigger(
-            Address caller,
-            int callerMemberListVersion,
-            MembersViewMetadata suspectedMembersViewMetadata) {
+    void handleExplicitSuspicionTrigger(Address caller, int callerMemberListVersion,
+                                        MembersViewMetadata suspectedMembersViewMetadata) {
         clusterServiceLock.lock();
         try {
             Address masterAddress = clusterService.getMasterAddress();
             int memberListVersion = getMemberListVersion();
 
-            if (!(masterAddress.equals(caller) && memberListVersion == callerMemberListVersion)) {
+            if (masterAddress == null || !(masterAddress.equals(caller) && memberListVersion == callerMemberListVersion)) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "Ignoring explicit suspicion trigger for "
-                                    + suspectedMembersViewMetadata
-                                    + ". Caller: "
-                                    + caller
-                                    + ", caller member list version: "
-                                    + callerMemberListVersion
-                                    + ", known master: "
-                                    + masterAddress
-                                    + ", local member list version: "
-                                    + memberListVersion);
+                    logger.fine("Ignoring explicit suspicion trigger for " + suspectedMembersViewMetadata
+                            + ". Caller: " + caller + ", caller member list version: " + callerMemberListVersion
+                            + ", known master: " + masterAddress + ", local member list version: " + memberListVersion);
                 }
 
                 return;
@@ -632,20 +576,24 @@ public class MembershipManager {
         }
     }
 
-    void handleExplicitSuspicion(
-            MembersViewMetadata expectedMembersViewMetadata, Address suspectedAddress) {
+    void handleExplicitSuspicion(MembersViewMetadata expectedMembersViewMetadata, Address suspectedAddress) {
         clusterServiceLock.lock();
         try {
             MembersViewMetadata localMembersViewMetadata = createLocalMembersViewMetadata();
+            // During cluster state transitions (split-brain merge, master failover, etc.), this node may temporarily have
+            // no master address set. In this transitional state, processing explicit suspicions could lead to incorrect
+            // member removals. Instead, we log and ignore the suspicion; it should clear up once a master is selected
+            if (localMembersViewMetadata.getMasterAddress() == null) {
+                if (logger.isFineEnabled()) {
+                    logger.fine("Ignoring explicit suspicion from " + suspectedAddress + " - no master address defined"
+                            + ". Expected: " + expectedMembersViewMetadata + ", Local: " + localMembersViewMetadata);
+                }
+                return;
+            }
             if (!localMembersViewMetadata.equals(expectedMembersViewMetadata)) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "Ignoring explicit suspicion of "
-                                    + suspectedAddress
-                                    + ". Expected: "
-                                    + expectedMembersViewMetadata
-                                    + ", Local: "
-                                    + localMembersViewMetadata);
+                    logger.fine("Ignoring explicit suspicion of " + suspectedAddress
+                            + ". Expected: " + expectedMembersViewMetadata + ", Local: " + localMembersViewMetadata);
                 }
 
                 return;
@@ -654,10 +602,7 @@ public class MembershipManager {
             MemberImpl suspectedMember = getMember(suspectedAddress);
             if (suspectedMember == null) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "No need for explicit suspicion, "
-                                    + suspectedAddress
-                                    + " is not a member.");
+                    logger.fine("No need for explicit suspicion, %s is not a member.", suspectedAddress);
                 }
 
                 return;
@@ -670,20 +615,13 @@ public class MembershipManager {
     }
 
     MembersViewMetadata createLocalMembersViewMetadata() {
-        return new MembersViewMetadata(
-                node.getThisAddress(),
-                clusterService.getThisUuid(),
-                clusterService.getMasterAddress(),
-                getMemberListVersion());
+        return new MembersViewMetadata(node.getThisAddress(), clusterService.getThisUuid(),
+                clusterService.getMasterAddress(), getMemberListVersion());
     }
 
     boolean validateMembersViewMetadata(MembersViewMetadata membersViewMetadata) {
-        MemberImpl sender =
-                getMember(
-                        membersViewMetadata.getMemberAddress(),
-                        membersViewMetadata.getMemberUuid());
-        return sender != null
-                && node.getThisAddress().equals(membersViewMetadata.getMasterAddress());
+        MemberImpl sender = getMember(membersViewMetadata.getMemberAddress(), membersViewMetadata.getMemberUuid());
+        return sender != null && node.getThisAddress().equals(membersViewMetadata.getMasterAddress());
     }
 
     void suspectMember(MemberImpl suspectedMember, String reason, boolean closeConnection) {
@@ -697,17 +635,14 @@ public class MembershipManager {
         try {
             if (!clusterService.isJoined()) {
                 if (logger.isFineEnabled()) {
-                    logger.fine(
-                            "Cannot handle suspect of "
-                                    + suspectedMember
-                                    + " because this node is not joined...");
+                    logger.fine("Cannot handle suspect of %s because this node is not joined...", suspectedMember);
                 }
 
                 return;
             }
 
             ClusterJoinManager clusterJoinManager = clusterService.getClusterJoinManager();
-            if ((clusterService.isMaster() && !clusterJoinManager.isMastershipClaimInProgress())) {
+            if (clusterService.isMaster() && !clusterJoinManager.isMastershipClaimInProgress()) {
                 removeMember(suspectedMember, reason, closeConnection);
                 return;
             }
@@ -716,7 +651,6 @@ public class MembershipManager {
                 return;
             }
 
-            // update for seatunnel
             if (node.isLiteMember() && allNodeIsLite()) {
                 logger.severe("All node is lite node, shutdown this cluster");
                 node.shutdown(true);
@@ -728,19 +662,13 @@ public class MembershipManager {
 
             localMemberMap = getMemberMap();
             membersToAsk = collectMembersToAsk(localMemberMap);
-            logger.info(
-                    "Local "
-                            + localMemberMap.toMembersView()
-                            + " with suspected members: "
-                            + suspectedMembers
-                            + " and initial addresses to ask: "
-                            + membersToAsk);
+            logger.info("Local " + localMemberMap.toMembersView() + " with suspected members: "  + suspectedMembers
+                    + " and initial addresses to ask: " + membersToAsk);
         } finally {
             clusterServiceLock.unlock();
         }
 
-        ExecutorService executor =
-                nodeEngine.getExecutionService().getExecutor(MASTERSHIP_CLAIM_EXECUTOR_NAME);
+        ExecutorService executor = nodeEngine.getExecutionService().getExecutor(MASTERSHIP_CLAIM_EXECUTOR_NAME);
         executor.submit(new DecideNewMembersViewTask(localMemberMap, membersToAsk));
     }
 
@@ -779,13 +707,13 @@ public class MembershipManager {
         return true;
     }
 
-    private boolean addSuspectedMember(
-            MemberImpl suspectedMember, String reason, boolean shouldCloseConn) {
+    private boolean addSuspectedMember(MemberImpl suspectedMember, String reason,
+                                       boolean shouldCloseConn) {
 
         Address address = suspectedMember.getAddress();
         if (getMember(address, suspectedMember.getUuid()) == null) {
             if (logger.isFineEnabled()) {
-                logger.fine("Cannot suspect " + suspectedMember + ", since it's not a member.");
+                logger.fine("Cannot suspect %s, since it's not a member.", suspectedMember);
             }
 
             return false;
@@ -797,9 +725,7 @@ public class MembershipManager {
             } else {
                 logger.warning(suspectedMember + " is suspected to be dead");
             }
-            node.getNodeExtension()
-                    .getAuditlogService()
-                    .eventBuilder(AuditlogTypeIds.CLUSTER_MEMBER_SUSPECTED)
+            node.getNodeExtension().getAuditlogService().eventBuilder(AuditlogTypeIds.CLUSTER_MEMBER_SUSPECTED)
                     .message("Member is suspected")
                     .addParameter("address", address)
                     .addParameter("reason", reason)
@@ -819,12 +745,7 @@ public class MembershipManager {
             assert clusterService.isMaster() : "Master: " + clusterService.getMasterAddress();
 
             if (!clusterService.isJoined()) {
-                logger.warning(
-                        "Not removing "
-                                + member
-                                + " for reason: "
-                                + reason
-                                + ", because not joined!");
+                logger.warning("Not removing " + member + " for reason: " + reason + ", because not joined!");
                 return;
             }
 
@@ -836,13 +757,14 @@ public class MembershipManager {
             MemberMap currentMembers = memberMapRef.get();
             if (currentMembers.getMember(address, member.getUuid()) == null) {
                 if (logger.isFineEnabled()) {
-                    logger.fine("No need to remove " + member + ", not a member.");
+                    logger.fine("No need to remove %s, not a member.", member);
                 }
 
                 return;
             }
 
             logger.info("Removing " + member);
+            // the following is only used when sync join strategy is used
             clusterService.getClusterJoinManager().removeJoin(address);
             clusterService.getClusterJoinManager().addLeftMember(member);
             clusterService.getClusterHeartbeatManager().removeMember(member);
@@ -851,9 +773,7 @@ public class MembershipManager {
             MemberMap newMembers = MemberMap.cloneExcluding(currentMembers, member);
             setMembers(newMembers);
 
-            node.getNodeExtension()
-                    .getAuditlogService()
-                    .eventBuilder(AuditlogTypeIds.CLUSTER_MEMBER_SUSPECTED)
+            node.getNodeExtension().getAuditlogService().eventBuilder(AuditlogTypeIds.CLUSTER_MEMBER_SUSPECTED)
                     .message("Member is removed")
                     .addParameter("address", address)
                     .addParameter("reason", reason)
@@ -872,10 +792,7 @@ public class MembershipManager {
     }
 
     private void closeConnections(Address address, String reason) {
-        List<ServerConnection> connections =
-                node.getServer()
-                        .getConnectionManager(EndpointQualifier.MEMBER)
-                        .getAllConnections(address);
+        List<ServerConnection> connections = node.getServer().getConnectionManager(MEMBER).getAllConnections(address);
         connections.forEach(conn -> conn.close(reason, null));
     }
 
@@ -883,17 +800,11 @@ public class MembershipManager {
         ClusterState clusterState = clusterService.getClusterState();
         if (!clusterState.isJoinAllowed()) {
             if (logger.isFineEnabled()) {
-                logger.fine(
-                        removedMember
-                                + " is removed, added to members left while cluster is "
-                                + clusterState
-                                + " state");
+                logger.fine(removedMember + " is removed, added to members left while cluster is " + clusterState + " state");
             }
 
-            InternalHotRestartService hotRestartService =
-                    node.getNodeExtension().getInternalHotRestartService();
-            if (!hotRestartService.isMemberExcluded(
-                    removedMember.getAddress(), removedMember.getUuid())) {
+            InternalHotRestartService hotRestartService = node.getNodeExtension().getInternalHotRestartService();
+            if (!hotRestartService.isMemberExcluded(removedMember.getAddress(), removedMember.getUuid())) {
                 addToMissingMembers(removedMember);
             }
         }
@@ -901,10 +812,8 @@ public class MembershipManager {
         onMemberRemove(removedMember);
 
         // async events
-        sendMembershipEventNotifications(
-                removedMember,
-                unmodifiableSet(new LinkedHashSet<Member>(newMembers.getMembers())),
-                false);
+        sendMembershipEventNotifications(removedMember,
+                unmodifiableSet(new LinkedHashSet<Member>(newMembers.getMembers())), false);
     }
 
     void onMemberRemove(MemberImpl... deadMembers) {
@@ -917,80 +826,70 @@ public class MembershipManager {
             nodeEngine.onMemberLeft(deadMember);
         }
         node.getNodeExtension().onMemberListChange();
+        Joiner joiner = node.getJoiner();
+        if (joiner != null && joiner.getClass() == TcpIpJoiner.class) {
+            for (MemberImpl deadMember : deadMembers) {
+                ((TcpIpJoiner) joiner).onMemberRemoved(deadMember);
+            }
+        }
     }
 
-    void sendMembershipEvents(
-            Collection<MemberImpl> currentMembers,
-            Collection<MemberImpl> newMembers,
-            boolean sortMembers) {
+    void sendMembershipEvents(Collection<MemberImpl> currentMembers, Collection<MemberImpl> newMembers, boolean sortMembers) {
         List<Member> eventMembers = new ArrayList<>(currentMembers);
         if (!newMembers.isEmpty()) {
             for (MemberImpl newMember : newMembers) {
                 // sync calls
                 node.getPartitionService().memberAdded(newMember);
                 node.getNodeExtension().onMemberListChange();
-
+                Joiner joiner = node.getJoiner();
+                if (joiner != null && joiner.getClass() == TcpIpJoiner.class) {
+                    ((TcpIpJoiner) joiner).onMemberAdded(newMember);
+                }
                 // async events
                 eventMembers.add(newMember);
                 if (sortMembers) {
                     sortMembersInMembershipOrder(eventMembers);
                 }
-                sendMembershipEventNotifications(
-                        newMember, unmodifiableSet(new LinkedHashSet<>(eventMembers)), true);
+                sendMembershipEventNotifications(newMember, unmodifiableSet(new LinkedHashSet<>(eventMembers)), true);
             }
         }
     }
 
     private void sortMembersInMembershipOrder(List<Member> members) {
         MemberMap memberMap = getMemberMap();
-        members.sort(
-                (m1, m2) -> {
-                    if (m1.equals(m2)) {
-                        return 0;
-                    }
-                    return memberMap.isBeforeThan(m1.getAddress(), m2.getAddress()) ? -1 : 1;
-                });
+        members.sort((m1, m2) -> {
+            if (m1.equals(m2)) {
+                return 0;
+            }
+            return memberMap.isBeforeThan(m1.getAddress(), m2.getAddress()) ? -1 : 1;
+        });
     }
 
-    private void sendMembershipEventNotifications(
-            MemberImpl member, Set<Member> members, final boolean added) {
+    private void sendMembershipEventNotifications(MemberImpl member, Set<Member> members, final boolean added) {
         int eventType = added ? MembershipEvent.MEMBER_ADDED : MembershipEvent.MEMBER_REMOVED;
-        node.getNodeExtension()
-                .getAuditlogService()
-                .eventBuilder(
-                        added
-                                ? AuditlogTypeIds.CLUSTER_MEMBER_ADDED
-                                : AuditlogTypeIds.CLUSTER_MEMBER_REMOVED)
+        node.getNodeExtension().getAuditlogService()
+                .eventBuilder(added ? AuditlogTypeIds.CLUSTER_MEMBER_ADDED : AuditlogTypeIds.CLUSTER_MEMBER_REMOVED)
                 .message("Membership changed")
                 .addParameter("memberAddress", member.getAddress())
                 .log();
-        MembershipEvent membershipEvent =
-                new MembershipEvent(clusterService, member, eventType, members);
-        Collection<MembershipAwareService> membershipAwareServices =
-                nodeEngine.getServices(MembershipAwareService.class);
+        MembershipEvent membershipEvent = new MembershipEvent(clusterService, member, eventType, members);
+        Collection<MembershipAwareService> membershipAwareServices = nodeEngine.getServices(MembershipAwareService.class);
         if (membershipAwareServices != null && !membershipAwareServices.isEmpty()) {
             final MembershipServiceEvent event = new MembershipServiceEvent(membershipEvent);
             for (final MembershipAwareService service : membershipAwareServices) {
-                nodeEngine
-                        .getExecutionService()
-                        .execute(
-                                ClusterServiceImpl.MEMBERSHIP_EVENT_EXECUTOR_NAME,
-                                () -> {
-                                    if (added) {
-                                        service.memberAdded(event);
-                                    } else {
-                                        service.memberRemoved(event);
-                                    }
-                                });
+                nodeEngine.getExecutionService().execute(MEMBERSHIP_EVENT_EXECUTOR_NAME, () -> {
+                    if (added) {
+                        service.memberAdded(event);
+                    } else {
+                        service.memberRemoved(event);
+                    }
+                });
             }
         }
         EventService eventService = nodeEngine.getEventService();
-        Collection<EventRegistration> registrations =
-                eventService.getRegistrations(
-                        ClusterServiceImpl.SERVICE_NAME, ClusterServiceImpl.SERVICE_NAME);
+        Collection<EventRegistration> registrations = eventService.getRegistrations(SERVICE_NAME, SERVICE_NAME);
         for (EventRegistration reg : registrations) {
-            eventService.publishEvent(
-                    ClusterServiceImpl.SERVICE_NAME, reg, membershipEvent, reg.getId().hashCode());
+            eventService.publishEvent(SERVICE_NAME, reg, membershipEvent, reg.getId().hashCode());
         }
     }
 
@@ -1017,11 +916,10 @@ public class MembershipManager {
         MembersView latestMembersView = fetchLatestMembersView(localMemberMap, members, futures);
 
         if (logger.isFineEnabled()) {
-            logger.fine("Latest " + latestMembersView + " before final decision...");
+            logger.fine("Latest %s before final decision...", latestMembersView);
         }
 
-        // within the most recent members view, select the members that have reported their members
-        // view successfully
+        // within the most recent members view, select the members that have reported their members view successfully
         List<MemberInfo> finalMembers = new ArrayList<>();
         for (MemberInfo member : latestMembersView.getMembers()) {
             Address address = member.getAddress();
@@ -1030,13 +928,10 @@ public class MembershipManager {
                 continue;
             }
 
-            // if it is not certain if a member has accepted the mastership claim, its response will
-            // be ignored
+            // if it is not certain if a member has accepted the mastership claim, its response will be ignored
 
             Future<MembersView> future = futures.get(member);
-            if (isMemberSuspected(
-                    new MemberImpl(
-                            member.getAddress(), member.getVersion(), false, member.getUuid()))) {
+            if (isMemberSuspected(new MemberImpl(member.getAddress(), member.getVersion(), false, member.getUuid()))) {
                 if (logger.isFineEnabled()) {
                     logger.fine(member + " is excluded because suspected");
                 }
@@ -1057,8 +952,7 @@ public class MembershipManager {
         return new MembersView(finalVersion, finalMembers);
     }
 
-    private void addAcceptedMemberInfo(
-            List<MemberInfo> finalMembers, MemberInfo memberInfo, Future<MembersView> future) {
+    private void addAcceptedMemberInfo(List<MemberInfo> finalMembers, MemberInfo memberInfo, Future<MembersView> future) {
         try {
             future.get();
             finalMembers.add(memberInfo);
@@ -1072,20 +966,16 @@ public class MembershipManager {
     }
 
     @SuppressWarnings({"checkstyle:cyclomaticcomplexity", "checkstyle:npathcomplexity"})
-    private MembersView fetchLatestMembersView(
-            MemberMap localMemberMap,
-            Set<MemberImpl> members,
-            Map<MemberInfo, Future<MembersView>> futures) {
-        MembersView latestMembersView =
-                localMemberMap.toTailMembersView(node.getLocalMember(), true);
+    private MembersView fetchLatestMembersView(MemberMap localMemberMap,
+                                               Set<MemberImpl> members,
+                                               Map<MemberInfo, Future<MembersView>> futures) {
+        MembersView latestMembersView = localMemberMap.toTailMembersView(node.getLocalMember(), true);
 
         // once an address is put into the futures map,
         // we wait until either we suspect of that address or find its result in the futures.
 
         for (MemberImpl member : members) {
-            futures.put(
-                    new MemberInfo(member),
-                    invokeFetchMembersViewOp(member.getAddress(), member.getUuid()));
+            futures.put(new MemberInfo(member), invokeFetchMembersViewOp(member.getAddress(), member.getUuid()));
         }
 
         long mastershipClaimTimeout = SECONDS.toMillis(mastershipClaimTimeoutSeconds);
@@ -1098,55 +988,36 @@ public class MembershipManager {
 
                 long startNanos = Timer.nanos();
                 try {
-                    long timeout =
-                            min(FETCH_MEMBER_LIST_MILLIS, Math.max(mastershipClaimTimeout, 1));
+                    long timeout = min(FETCH_MEMBER_LIST_MILLIS, Math.max(mastershipClaimTimeout, 1));
                     MembersView membersView = future.get(timeout, MILLISECONDS);
                     if (membersView.isLaterThan(latestMembersView)) {
                         if (logger.isFineEnabled()) {
-                            logger.fine(
-                                    "A more recent "
-                                            + membersView
-                                            + " is received from "
-                                            + address);
+                            logger.fine("A more recent %s is received from %s", membersView, address);
                         }
                         latestMembersView = membersView;
 
-                        // If we discover a new member via a fetched member list, we should also ask
-                        // for its members view.
-                        // there are some new members added to the futures map. lets wait for their
-                        // results.
+                        // If we discover a new member via a fetched member list, we should also ask for its members view.
+                        // there are some new members added to the futures map. let's wait for their results.
                         done &= !fetchMembersViewFromNewMembers(membersView, futures);
                     }
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException ignored) {
-                    // we couldn't learn MembersView of 'address'. It will be removed from the
-                    // cluster.
+                    // we couldn't learn MembersView of 'address'. It will be removed from the cluster.
                     EmptyStatement.ignore(ignored);
                 } catch (TimeoutException ignored) {
                     MemberInfo latestMemberInfo = latestMembersView.getMember(address);
-                    MemberImpl memberImpl =
-                            new MemberImpl(
-                                    member.getAddress(),
-                                    member.getVersion(),
-                                    false,
-                                    member.getUuid());
-                    if (mastershipClaimTimeout > 0
-                            && !isMemberSuspected(memberImpl)
-                            && latestMemberInfo != null) {
+                    MemberImpl memberImpl = new MemberImpl(member.getAddress(), member.getVersion(),
+                            false, member.getUuid());
+                    if (mastershipClaimTimeout > 0 && !isMemberSuspected(memberImpl) && latestMemberInfo != null) {
                         // we don't suspect from 'address' and we need to learn its response
                         done = false;
 
                         // Mastership claim is idempotent.
-                        // We will retry our claim to member until it explicitly rejects or accepts
-                        // our claim.
-                        // We can't just rely on invocation retries, because if connection is
-                        // dropped while
-                        // our claim is on the wire, invocation won't get any response and will
-                        // eventually timeout.
-                        futures.put(
-                                latestMemberInfo,
-                                invokeFetchMembersViewOp(address, latestMemberInfo.getUuid()));
+                        // We will retry our claim to member until it explicitly rejects or accepts our claim.
+                        // We can't just rely on invocation retries, because if connection is dropped while
+                        // our claim is on the wire, invocation won't get any response and will eventually timeout.
+                        futures.put(latestMemberInfo, invokeFetchMembersViewOp(address, latestMemberInfo.getUuid()));
                     }
                 }
 
@@ -1161,23 +1032,18 @@ public class MembershipManager {
         return latestMembersView;
     }
 
-    private boolean fetchMembersViewFromNewMembers(
-            MembersView membersView, Map<MemberInfo, Future<MembersView>> futures) {
+    private boolean fetchMembersViewFromNewMembers(MembersView membersView, Map<MemberInfo, Future<MembersView>> futures) {
         boolean isNewMemberPresent = false;
 
         for (MemberInfo member : membersView.getMembers()) {
             Address memberAddress = member.getAddress();
             if (!(node.getThisAddress().equals(memberAddress)
-                    || isMemberSuspected(
-                            new MemberImpl(
-                                    member.getAddress(),
-                                    member.getVersion(),
-                                    false,
-                                    member.getUuid()))
+                    || isMemberSuspected(new MemberImpl(member.getAddress(), member.getVersion(), false,
+                    member.getUuid()))
                     || futures.containsKey(member))) {
-                // this is a new member for us. lets ask its members view
+                // this is a new member for us - let's ask its members view
                 if (logger.isFineEnabled()) {
-                    logger.fine("Asking MembersView of " + memberAddress);
+                    logger.fine("Asking MembersView of %s", memberAddress);
                 }
 
                 futures.put(member, invokeFetchMembersViewOp(memberAddress, member.getUuid()));
@@ -1189,20 +1055,17 @@ public class MembershipManager {
     }
 
     private Future<MembersView> invokeFetchMembersViewOp(Address target, UUID targetUuid) {
-        Operation op =
-                new FetchMembersViewOp(targetUuid).setCallerUuid(clusterService.getThisUuid());
+        Operation op = new FetchMembersViewOp(targetUuid).setCallerUuid(clusterService.getThisUuid());
 
-        return nodeEngine
-                .getOperationService()
-                .createInvocationBuilder(ClusterServiceImpl.SERVICE_NAME, op, target)
+        return nodeEngine.getOperationService()
+                .createInvocationBuilder(SERVICE_NAME, op, target)
                 .setTryCount(mastershipClaimTimeoutSeconds)
-                .setCallTimeout(SECONDS.toMillis(mastershipClaimTimeoutSeconds))
-                .invoke();
+                .setCallTimeout(SECONDS.toMillis(mastershipClaimTimeoutSeconds)).invoke();
     }
 
     /**
-     * Returns whether member with given identity (either {@code UUID} or {@code Address} depending
-     * on Persistence is enabled or not) is a known missing member or not.
+     * Returns whether member with given identity (either {@code UUID} or {@code Address}
+     * depending on Persistence is enabled or not) is a known missing member or not.
      *
      * @param address Address of the missing member
      * @param uuid Uuid of the missing member
@@ -1214,8 +1077,8 @@ public class MembershipManager {
     }
 
     /**
-     * Returns the missing member using either its {@code UUID} or its {@code Address} depending on
-     * Persistence feature is enabled or not.
+     * Returns the missing member using either its {@code UUID} or its {@code Address}
+     * depending on Persistence feature is enabled or not.
      *
      * @param address Address of the missing member
      * @param uuid Uuid of the missing member
@@ -1226,7 +1089,9 @@ public class MembershipManager {
         return isHotRestartEnabled() ? m.get(uuid) : m.get(address);
     }
 
-    /** Returns all missing members. */
+    /**
+     * Returns all missing members.
+     */
     Collection<MemberImpl> getMissingMembers() {
         return missingMembersRef.get().values();
     }
@@ -1257,6 +1122,27 @@ public class MembershipManager {
             }
         }
         missingMembersRef.set(unmodifiableMap(m));
+    }
+
+    private void removeFromCPMissingMembers(MembersView membersView) {
+        Object raftService;
+        try {
+            raftService = nodeEngine.getService(RaftServiceUtil.SERVICE_NAME);
+        } catch (HazelcastException e) {
+            return;
+        }
+
+        List<MemberInfo> membersInfo = membersView.getMembers();
+
+        // Lookup to invoke EE RaftService#removeFromMissingMembers method
+        MethodHandles.Lookup publicLookup = MethodHandles.publicLookup();
+        MethodType mt = MethodType.methodType(void.class, List.class);
+        try {
+            MethodHandle removeFromMissingMembers = publicLookup.bind(raftService, "removeFromMissingMembers", mt);
+            removeFromMissingMembers.invoke(membersInfo);
+        } catch (Throwable e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private boolean isHotRestartEnabled() {
@@ -1312,10 +1198,7 @@ public class MembershipManager {
                 MemberImpl member = it.next();
                 if (memberUuidsToRemove.contains(member.getUuid())) {
                     if (logger.isFineEnabled()) {
-                        logger.fine(
-                                "Removing "
-                                        + member
-                                        + " from members removed in not joinable state.");
+                        logger.fine("Removing %s from members removed in not joinable state.", member);
                     }
 
                     it.remove();
@@ -1344,59 +1227,14 @@ public class MembershipManager {
     }
 
     public MembersView promoteToDataMember(Address address, UUID uuid) {
-        clusterServiceLock.lock();
-        try {
-            ensureLiteMemberPromotionIsAllowed();
-
-            MemberMap memberMap = getMemberMap();
-            MemberImpl member = memberMap.getMember(address, uuid);
-            if (member == null) {
-                throw new IllegalStateException(uuid + "/" + address + " is not a member!");
-            }
-
-            if (!member.isLiteMember()) {
-                if (logger.isFineEnabled()) {
-                    logger.fine(member + " is not lite member, no promotion is required.");
-                }
-
-                return memberMap.toMembersView();
-            }
-
-            logger.info("Promoting " + member + " to normal member.");
-            MemberImpl[] members = memberMap.getMembers().toArray(new MemberImpl[0]);
-            for (int i = 0; i < members.length; i++) {
-                if (member.equals(members[i])) {
-                    if (member.localMember()) {
-                        member = clusterService.promoteAndGetLocalMember();
-                    } else {
-                        member =
-                                new MemberImpl.Builder(member.getAddressMap())
-                                        .version(member.getVersion())
-                                        .localMember(member.localMember())
-                                        .uuid(member.getUuid())
-                                        .attributes(member.getAttributes())
-                                        .memberListJoinVersion(
-                                                members[i].getMemberListJoinVersion())
-                                        .instance(node.hazelcastInstance)
-                                        .build();
-                    }
-                    members[i] = member;
-                    break;
-                }
-            }
-
-            MemberMap newMemberMap = MemberMap.createNew(memberMap.getVersion() + 1, members);
-            setMembers(newMemberMap);
-            sendMemberListToOthers();
-            node.partitionService.memberAdded(member);
-            clusterService.printMemberList();
-            return newMemberMap.toMembersView();
-        } finally {
-            clusterServiceLock.unlock();
-        }
+        return updateMemberLiteness(address, uuid, false);
     }
 
-    private void ensureLiteMemberPromotionIsAllowed() {
+    public MembersView demoteToLiteMember(Address address, UUID uuid) {
+        return updateMemberLiteness(address, uuid, true);
+    }
+
+    private void ensureMemberPromotionAndDemotionIsAllowed() {
         if (!clusterService.isMaster()) {
             throw new IllegalStateException("This node is not master!");
         }
@@ -1405,8 +1243,58 @@ public class MembershipManager {
         }
         ClusterState state = clusterService.getClusterState();
         if (!state.isMigrationAllowed()) {
-            throw new IllegalStateException(
-                    "Lite member promotion is not allowed when cluster state is " + state);
+            throw new IllegalStateException("Member promotion or demotion is not allowed when cluster state is " + state);
+        }
+    }
+
+    private MembersView updateMemberLiteness(Address address, UUID uuid, boolean lite) {
+        clusterServiceLock.lock();
+        try {
+            ensureMemberPromotionAndDemotionIsAllowed();
+            MemberMap memberMap = getMemberMap();
+            MemberImpl member = memberMap.getMember(address, uuid);
+            if (member == null) {
+                throw new IllegalStateException(uuid + "/" + address + " is not a member!");
+            }
+            if (member.isLiteMember() == lite) {
+                if (logger.isFineEnabled()) {
+                    logger.fine((member + " is " + (lite ? "" : "not ") + "lite member, no update is required."));
+                }
+                return memberMap.toMembersView();
+            }
+            logger.info("Updating " + member + " to " + (lite ? "lite" : "data") + " member.");
+            MemberImpl[] members = memberMap.getMembers().toArray(new MemberImpl[0]);
+            for (int i = 0; i < members.length; i++) {
+                if (member.equals(members[i])) {
+                    if (member.localMember()) {
+                        member = lite ? clusterService.demoteAndGetLocalMember() : clusterService.promoteAndGetLocalMember();
+                    } else {
+                        member = new MemberImpl.Builder(member.getAddressMap())
+                                .version(member.getVersion())
+                                .localMember(member.localMember())
+                                .uuid(member.getUuid())
+                                .attributes(member.getAttributes())
+                                .memberListJoinVersion(members[i].getMemberListJoinVersion())
+                                .instance(node.hazelcastInstance)
+                                .liteMember(lite)
+                                .build();
+                    }
+                    members[i] = member;
+                    break;
+                }
+            }
+            MemberMap newMemberMap = MemberMap.createNew(memberMap.getVersion() + 1, members);
+            setMembers(newMemberMap);
+            sendMemberListToOthers();
+            if (lite) {
+                node.partitionService.memberRemoved(member);
+            } else {
+                node.partitionService.memberAdded(member);
+            }
+            clusterService.printMemberList();
+            return newMemberMap.toMembersView();
+        } finally {
+            clusterServiceLock.unlock();
         }
     }
 
@@ -1417,20 +1305,12 @@ public class MembershipManager {
         clusterServiceLock.lock();
         try {
             if (!clusterService.isMaster()) {
-                logger.warning(
-                        "Cannot verify member list version: "
-                                + callerMemberListVersion
-                                + " from "
-                                + caller
-                                + " because this node is not master");
+                logger.warning("Cannot verify member list version: " + callerMemberListVersion + " from " + caller
+                        + " because this node is not master");
                 return false;
             } else if (clusterService.getClusterJoinManager().isMastershipClaimInProgress()) {
-                logger.warning(
-                        "Cannot verify member list version: "
-                                + callerMemberListVersion
-                                + " from "
-                                + caller
-                                + " because mastership claim is in progress");
+                logger.warning("Cannot verify member list version: " + callerMemberListVersion + " from " + caller
+                        + " because mastership claim is in progress");
                 return false;
             }
 
@@ -1438,15 +1318,9 @@ public class MembershipManager {
             if (memberMap.getVersion() < callerMemberListVersion) {
                 int newVersion = callerMemberListVersion + 1;
 
-                logger.info(
-                        "Updating local member list version: "
-                                + memberMap.getVersion()
-                                + " to "
-                                + newVersion
-                                + " because of split brain merge caller: "
-                                + caller
-                                + " with member list version: "
-                                + callerMemberListVersion);
+                logger.info("Updating local member list version: " + memberMap.getVersion() + " to " + newVersion
+                        + " because of split brain merge caller: " + caller + " with member list version: "
+                        + callerMemberListVersion);
 
                 MemberImpl[] members = memberMap.getMembers().toArray(new MemberImpl[0]);
                 MemberMap newMemberMap = MemberMap.createNew(newVersion, members);
@@ -1462,62 +1336,46 @@ public class MembershipManager {
         }
     }
 
-    void handleReceivedSuspectedMembers(
-            MemberImpl sender, long timestamp, Collection<MemberInfo> suspectedMemberInfos) {
+    void handleReceivedSuspectedMembers(MemberImpl sender, long timestamp, Collection<MemberInfo> suspectedMemberInfos) {
         if (!validateReceivedSuspectedMembers(sender, suspectedMemberInfos)) {
             return;
         }
 
         MemberMap memberMap = getMemberMap();
-        List<MemberImpl> suspectedMembers =
-                suspectedMemberInfos.stream()
-                        .map(m -> memberMap.getMember(m.getAddress(), m.getUuid()))
-                        .filter(Objects::nonNull)
-                        .collect(toList());
+        List<MemberImpl> suspectedMembers = suspectedMemberInfos.stream()
+                .map(m -> memberMap.getMember(m.getAddress(), m.getUuid()))
+                .filter(Objects::nonNull)
+                .collect(toList());
 
         if (partialDisconnectionHandler.update(sender, timestamp, suspectedMembers)) {
             logger.warning("Received suspected members: " + suspectedMembers + " from " + sender);
             if (logger.isFineEnabled()) {
-                for (Entry<MemberImpl, Set<MemberImpl>> e :
-                        partialDisconnectionHandler.getDisconnections().entrySet()) {
+                for (Entry<MemberImpl, Set<MemberImpl>> e : partialDisconnectionHandler.getDisconnections().entrySet()) {
                     logger.fine(e.getKey() + " is disconnected to: " + e.getValue());
                 }
             }
         }
     }
 
-    private boolean validateReceivedSuspectedMembers(
-            MemberImpl sender, Collection<MemberInfo> suspectedMemberInfos) {
+    private boolean validateReceivedSuspectedMembers(MemberImpl sender, Collection<MemberInfo> suspectedMemberInfos) {
         if (!partialDisconnectionDetectionEnabled) {
             return false;
         } else if (!clusterService.isMaster()) {
-            if (suspectedMemberInfos.size() > 0) {
-                logger.warning(
-                        "This not is not master but received suspected members: "
-                                + suspectedMemberInfos
-                                + " from "
-                                + sender);
+            if (!suspectedMemberInfos.isEmpty()) {
+                logger.warning("This not is not master but received suspected members: " + suspectedMemberInfos + " from "
+                        + sender);
             }
             return false;
         } else if (getLocalMember().equals(sender)) {
             logger.warning("Received suspected members: " + suspectedMemberInfos + " from itself.");
             return false;
         } else if (suspectedMemberInfos.contains(new MemberInfo(getLocalMember()))) {
-            logger.warning(
-                    "Received suspected members: "
-                            + suspectedMemberInfos
-                            + " from "
-                            + sender
-                            + " contains this member!");
+            logger.warning("Received suspected members: " + suspectedMemberInfos + " from " + sender + " contains this member!");
             return false;
         } else if (clusterService.getClusterJoinManager().isMastershipClaimInProgress()) {
-            if (suspectedMemberInfos.size() > 0 && logger.isFineEnabled()) {
-                logger.warning(
-                        "Ignoring received suspected members: "
-                                + suspectedMemberInfos
-                                + " from "
-                                + sender
-                                + " because mastership claim is in progress...");
+            if (!suspectedMemberInfos.isEmpty() && logger.isFineEnabled()) {
+                logger.warning("Ignoring received suspected members: " + suspectedMemberInfos + " from " + sender
+                        + " because mastership claim is in progress...");
             }
             return false;
         }
@@ -1536,13 +1394,8 @@ public class MembershipManager {
         clusterServiceLock.lock();
         try {
             if (partialDisconnectionHandler.shouldResolvePartialDisconnections(timestamp)) {
-                Map<MemberImpl, Set<MemberImpl>> disconnections =
-                        partialDisconnectionHandler.reset();
-                nodeEngine
-                        .getExecutionService()
-                        .execute(
-                                ExecutionService.ASYNC_EXECUTOR,
-                                new ResolvePartialDisconnectionsTask(disconnections));
+                Map<MemberImpl, Set<MemberImpl>> disconnections = partialDisconnectionHandler.reset();
+                nodeEngine.getExecutionService().execute(ASYNC_EXECUTOR, new ResolvePartialDisconnectionsTask(disconnections));
             }
         } finally {
             clusterServiceLock.unlock();
@@ -1569,7 +1422,9 @@ public class MembershipManager {
         }
     }
 
-    /** This task is only created on master node. */
+    /**
+     * This task is only created on master node.
+     */
     private class DecideNewMembersViewTask implements Runnable {
         final MemberMap localMemberMap;
         final Set<MemberImpl> membersToAsk;
@@ -1581,11 +1436,10 @@ public class MembershipManager {
 
         @Override
         public void run() {
-            assert clusterService.isMaster()
-                    : "Mastership claim accepted without setting this member as master in "
-                            + "local";
-            assert clusterService.getClusterJoinManager().isMastershipClaimInProgress()
-                    : "Mastership claim accepted " + "without having the claim set in local";
+            assert clusterService.isMaster() : "Mastership claim accepted without setting this member as master in "
+                    + "local";
+            assert clusterService.getClusterJoinManager().isMastershipClaimInProgress() : "Mastership claim accepted "
+                    + "without having the claim set in local";
 
             try {
                 innerRun();
@@ -1603,26 +1457,19 @@ public class MembershipManager {
             try {
                 if (!clusterService.isJoined()) {
                     if (logger.isFineEnabled()) {
-                        logger.fine(
-                                "Ignoring decided members view after mastership claim: "
-                                        + newMembersView
-                                        + ", because not joined!");
+                        logger.fine("Ignoring decided members view after mastership claim: %s, because not joined!",
+                                newMembersView);
                     }
 
                     return;
                 }
 
                 MemberImpl localMember = getLocalMember();
-                if (!newMembersView.containsMember(
-                        localMember.getAddress(), localMember.getUuid())) {
+                if (!newMembersView.containsMember(localMember.getAddress(), localMember.getUuid())) {
                     // local member UUID is changed because of force start or split brain merge...
                     if (logger.isFineEnabled()) {
-                        logger.fine(
-                                "Ignoring decided members view after mastership claim: "
-                                        + newMembersView
-                                        + ", because current local member: "
-                                        + localMember
-                                        + " not in decided members view.");
+                        logger.fine("Ignoring decided members view after mastership claim: " + newMembersView
+                                + ", because current local member: " + localMember + " not in decided members view.");
                     }
 
                     return;
@@ -1638,7 +1485,8 @@ public class MembershipManager {
         }
     }
 
-    private class ResolvePartialDisconnectionsTask implements Runnable {
+    private class ResolvePartialDisconnectionsTask
+            implements Runnable {
 
         final Map<MemberImpl, Set<MemberImpl>> disconnections;
 
@@ -1649,16 +1497,13 @@ public class MembershipManager {
         @Override
         public void run() {
             try {
-                Collection<MemberImpl> membersToRemove =
-                        partialDisconnectionHandler.resolve(disconnections);
+                Collection<MemberImpl> membersToRemove = partialDisconnectionHandler.resolve(disconnections);
                 clusterServiceLock.lock();
                 try {
                     if (!clusterService.isMaster()) {
-                        if (suspectedMembers.size() > 0) {
-                            logger.warning(
-                                    "Won't remove partially disconnected members: "
-                                            + membersToRemove
-                                            + " because I am no longer the master!");
+                        if (!suspectedMembers.isEmpty()) {
+                            logger.warning("Won't remove partially disconnected members: " + membersToRemove
+                                    + " because I am no longer the master!");
                         }
 
                         return;
@@ -1666,21 +1511,14 @@ public class MembershipManager {
 
                     for (MemberImpl member : membersToRemove) {
                         if (getMember(member.getAddress(), member.getUuid()) == null) {
-                            logger.warning(
-                                    "Won't remove partially disconnected members: "
-                                            + membersToRemove
-                                            + " because "
-                                            + member
-                                            + " is not in the cluster member list anymore!");
+                            logger.warning("Won't remove partially disconnected members: " + membersToRemove + " because "
+                                    + member + " is not in the cluster member list anymore!");
                             return;
                         }
                     }
 
                     for (MemberImpl member : membersToRemove) {
-                        String reason =
-                                String.format(
-                                        "Removing %s because it has disconnected from some of the members!",
-                                        member);
+                        String reason = format("Removing %s because it has disconnected from some of the members!", member);
                         logger.warning(reason);
                         suspectMember(member, reason, true);
                     }

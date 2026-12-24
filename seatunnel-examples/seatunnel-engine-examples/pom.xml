@@ -28,10 +28,10 @@
     <name>SeaTunnel : Examples : Engine</name>
 
     <properties>
-        <hadoop3.version>3.1.4</hadoop3.version>
+        <hadoop3.version>3.3.6</hadoop3.version>
         <!-- Specify the gRPC version -->
         <grpc.version>1.59.1</grpc.version>
-        <protobuf.version>3.25.1</protobuf.version>
+        <protobuf.version>3.25.9</protobuf.version>
     </properties>
 
     <dependencyManagement>

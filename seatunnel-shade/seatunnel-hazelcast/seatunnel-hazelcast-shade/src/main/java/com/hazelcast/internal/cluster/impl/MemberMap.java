@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2008-2022, Hazelcast, Inc. All Rights Reserved.
+ * Copyright (c) 2008-2026, Hazelcast, Inc. All Rights Reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,9 +16,9 @@
 
 package com.hazelcast.internal.cluster.impl;
 
-import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.cluster.Address;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -34,11 +34,10 @@ import static java.util.Collections.singletonMap;
 import static java.util.Collections.unmodifiableCollection;
 
 /**
- * A special, immutable {@link MemberImpl} map type, that allows querying members using address or
- * UUID.
+ * A special, immutable {@link MemberImpl} map type,
+ * that allows querying members using address or UUID.
  */
-final class MemberMap {
-
+public final class MemberMap {
     static final int SINGLETON_MEMBER_LIST_VERSION = 1;
 
     private final int version;
@@ -53,8 +52,7 @@ final class MemberMap {
 
         this.addressToMemberMap = addressMap;
         this.uuidToMemberMap = uuidMap;
-        this.members =
-                Collections.unmodifiableSet(new LinkedHashSet<>(addressToMemberMap.values()));
+        this.members = Collections.unmodifiableSet(new LinkedHashSet<>(addressToMemberMap.values()));
     }
 
     /**
@@ -73,16 +71,13 @@ final class MemberMap {
      * @return singleton {@code MemberMap}
      */
     static MemberMap singleton(MemberImpl member) {
-        return new MemberMap(
-                SINGLETON_MEMBER_LIST_VERSION,
-                singletonMap(member.getAddress(), member),
+        return new MemberMap(SINGLETON_MEMBER_LIST_VERSION, singletonMap(member.getAddress(), member),
                 singletonMap(member.getUuid(), member));
     }
 
     /**
      * Creates a new {@code MemberMap} including given members.
      *
-     * @param members members
      * @return a new {@code MemberMap}
      */
     static MemberMap createNew(MemberImpl... members) {
@@ -92,8 +87,6 @@ final class MemberMap {
     /**
      * Creates a new {@code MemberMap} including given members.
      *
-     * @param version version
-     * @param members members
      * @return a new {@code MemberMap}
      */
     static MemberMap createNew(int version, MemberImpl... members) {
@@ -108,11 +101,11 @@ final class MemberMap {
     }
 
     /**
-     * Creates clone of source {@code MemberMap}, excluding given members. If source is empty, same
-     * map instance will be returned. If excluded members are empty or not present in source, a new
-     * map will be created containing the same members with source.
+     * Creates clone of source {@code MemberMap}, excluding given members.
+     * If source is empty, same map instance will be returned. If excluded members are empty or not present in
+     * source, a new map will be created containing the same members with source.
      *
-     * @param source source map
+     * @param source         source map
      * @param excludeMembers members to exclude
      * @return clone map
      */
@@ -142,7 +135,7 @@ final class MemberMap {
     /**
      * Creates clone of source {@code MemberMap} additionally including new members.
      *
-     * @param source source map
+     * @param source     source map
      * @param newMembers new members to add
      * @return clone map
      */
@@ -157,8 +150,8 @@ final class MemberMap {
         return new MemberMap(source.version + newMembers.length, addressMap, uuidMap);
     }
 
-    private static void putMember(
-            Map<Address, MemberImpl> addressMap, Map<UUID, MemberImpl> uuidMap, MemberImpl member) {
+    private static void putMember(Map<Address, MemberImpl> addressMap,
+                                  Map<UUID, MemberImpl> uuidMap, MemberImpl member) {
 
         MemberImpl current = addressMap.put(member.getAddress(), member);
         if (current != null) {
@@ -197,7 +190,7 @@ final class MemberMap {
         return uuidToMemberMap.containsKey(uuid);
     }
 
-    Set<MemberImpl> getMembers() {
+    public Set<MemberImpl> getMembers() {
         return members;
     }
 
@@ -209,7 +202,7 @@ final class MemberMap {
         return members.size();
     }
 
-    int getVersion() {
+    public int getVersion() {
         return version;
     }
 
@@ -227,8 +220,6 @@ final class MemberMap {
         Set<MemberImpl> result = new LinkedHashSet<>();
         boolean found = false;
         for (MemberImpl m : members) {
-            // update for seatunnel
-            // all lite member need add to new cluster
             if (m.isLiteMember()) {
                 result.add(m);
                 continue;
@@ -304,4 +295,5 @@ final class MemberMap {
             throw new IllegalArgumentException(member + " not found!");
         }
     }
+
 }

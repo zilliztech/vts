@@ -61,6 +61,11 @@
                 <artifactId>debezium-embedded</artifactId>
                 <version>${debezium.version}</version>
                 <exclusions>
+                    <!-- Embedded Debezium uses Kafka Connect workers without its standalone REST server. -->
+                    <exclusion>
+                        <groupId>org.eclipse.jetty</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
                     <exclusion>
                         <groupId>org.apache.kafka</groupId>
                         <artifactId>kafka-log4j-appender</artifactId>
