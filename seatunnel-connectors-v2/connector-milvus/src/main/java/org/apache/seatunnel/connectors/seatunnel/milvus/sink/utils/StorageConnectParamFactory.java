@@ -1,26 +1,28 @@
 package org.apache.seatunnel.connectors.seatunnel.milvus.sink.utils;
 
+import org.apache.seatunnel.connectors.seatunnel.milvus.exception.MilvusConnectionErrorCode;
+import org.apache.seatunnel.connectors.seatunnel.milvus.exception.MilvusConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.milvus.external.dto.StageBucket;
+
 import com.azure.identity.DefaultAzureCredentialBuilder;
 import io.milvus.bulkwriter.connect.AzureConnectParam;
 import io.milvus.bulkwriter.connect.GcpMetadataServerCredentialsProvider;
 import io.milvus.bulkwriter.connect.S3ConnectParam;
 import io.milvus.bulkwriter.connect.StorageConnectParam;
-import org.apache.seatunnel.connectors.seatunnel.milvus.exception.MilvusConnectionErrorCode;
-import org.apache.seatunnel.connectors.seatunnel.milvus.exception.MilvusConnectorException;
-import org.apache.seatunnel.connectors.seatunnel.milvus.external.dto.StageBucket;
 
+import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Builds the milvus bulk writer's {@link StorageConnectParam} from a {@link StageBucket}.
- * Two authentication modes are supported:
+ * Builds the milvus bulk writer's {@link StorageConnectParam} from a {@link StageBucket}. Two
+ * authentication modes are supported:
  *
  * <ul>
- *   <li>static credentials: access_key/secret_key (S3-style) or account name/key
- *       (Azure connection string), as provided in the stage bucket config;</li>
- *   <li>workload identity: {@code use_workload_identity} is set and no static credentials
- *       are provided, so credentials are minted from the identity of the workload running
- *       the writer (see {@link WorkloadIdentityCredentials}).</li>
+ *   <li>static credentials: access_key/secret_key (S3-style) or account name/key (Azure connection
+ *       string), as provided in the stage bucket config;
+ *   <li>workload identity: {@code use_workload_identity} is set and no static credentials are
+ *       provided, so credentials are minted from the identity of the workload running the writer
+ *       (see {@link WorkloadIdentityCredentials}).
  * </ul>
  */
 public class StorageConnectParamFactory {
@@ -40,13 +42,36 @@ public class StorageConnectParamFactory {
         return Boolean.TRUE.equals(stageBucket.getUseWorkloadIdentity());
     }
 
-    private static boolean isAzure(String cloudId) {
+    static boolean isAzure(String cloudId) {
         return Objects.equals(cloudId, "az") || Objects.equals(cloudId, "azure");
     }
 
+    static boolean isAliyun(String cloudId) {
+        if (cloudId == null) {
+            return false;
+        }
+        String normalized = cloudId.toLowerCase(Locale.ROOT);
+        return "ali".equals(normalized)
+                || "alicloud".equals(normalized)
+                || "alibaba".equals(normalized)
+                || "aliyun".equals(normalized);
+    }
+
+    static boolean isTencent(String cloudId) {
+        if (cloudId == null) {
+            return false;
+        }
+        String normalized = cloudId.toLowerCase(Locale.ROOT);
+        return "tc".equals(normalized) || "tencent".equals(normalized);
+    }
+
     private static StorageConnectParam azureWithAccountKey(StageBucket stageBucket) {
-        String connectionStr = "DefaultEndpointsProtocol=https;AccountName=" + stageBucket.getAccessKey()
-                + ";AccountKey=" + stageBucket.getSecretKey() + ";EndpointSuffix=core.windows.net";
+        String connectionStr =
+                "DefaultEndpointsProtocol=https;AccountName="
+                        + stageBucket.getAccessKey()
+                        + ";AccountKey="
+                        + stageBucket.getSecretKey()
+                        + ";EndpointSuffix=core.windows.net";
         return AzureConnectParam.newBuilder()
                 .withConnStr(connectionStr)
                 .withContainerName(stageBucket.getBucketName())
@@ -70,7 +95,8 @@ public class StorageConnectParamFactory {
         if (stageBucket.getMinioUrl() != null && stageBucket.getMinioUrl().startsWith("http")) {
             return stageBucket.getMinioUrl();
         }
-        throw new MilvusConnectorException(MilvusConnectionErrorCode.INIT_WRITER_ERROR,
+        throw new MilvusConnectorException(
+                MilvusConnectionErrorCode.INIT_WRITER_ERROR,
                 "use_workload_identity is set but the storage account is unknown: "
                         + "access_key (account name) and minio_url (account url) are both empty");
     }
@@ -89,10 +115,25 @@ public class StorageConnectParamFactory {
         // customer role
         if (Objects.equals(stageBucket.getCloudId(), "gcp")) {
             // the bulk writer sends the token as a Bearer credential against the GCS XML API
-            return builder.withCredentialsProvider(new GcpMetadataServerCredentialsProvider()).build();
+            return builder.withCredentialsProvider(new GcpMetadataServerCredentialsProvider())
+                    .build();
+        }
+        if (isAliyun(stageBucket.getCloudId())) {
+            return builder.withCredentialsProvider(
+                            WorkloadIdentityCredentials.aliWebIdentityProvider(
+                                    stageBucket.getRegionId()))
+                    .build();
+        }
+        if (isTencent(stageBucket.getCloudId())) {
+            return builder.withCredentialsProvider(
+                            WorkloadIdentityCredentials.tcWebIdentityProvider(
+                                    stageBucket.getRegionId()))
+                    .build();
         }
         return builder.withCredentialsProvider(
-                WorkloadIdentityCredentials.awsWebIdentityProvider(stageBucket.getRegionId())).build();
+                        WorkloadIdentityCredentials.awsWebIdentityProvider(
+                                stageBucket.getRegionId()))
+                .build();
     }
 
     private static S3ConnectParam.Builder s3Builder(StageBucket stageBucket) {
